@@ -5,6 +5,7 @@
     <mapping directory="$PROJECT_DIR$/operating_system" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/operating_system/operating_system-darwin" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/operating_system/operating_system-freebsd" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/operating_system/operating_system-freebsd/tool" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/operating_system/operating_system-posix" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/port" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/port/base" vcs="Git" />
@@ -13,6 +14,7 @@
     <mapping directory="$PROJECT_DIR$/port/base/tinyobjloader" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/port/base/unac" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/port/common" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/port/common/debug" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/port/common/debugbreak" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/port/common/jwt-cpp" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/port/common/nanosvg" vcs="Git" />
@@ -37,6 +39,7 @@
     <mapping directory="$PROJECT_DIR$/source/app-veriwell" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/source/audio" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/source/audio-generation1" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/source/audio-synthesizing" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/source/audio-system" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/source/audio-text_to_speech" vcs="Git" />
     <mapping directory="$PROJECT_DIR$/source/audio-user" vcs="Git" />
