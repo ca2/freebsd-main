@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
 
-run_workspace_shell() {
-    unset -f run_workspace_shell
-    local checkout shell_script
-    checkout=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || return 1
-    shell_script="${CA2_WINDOWS_TOOL_DIR:-$HOME/code/operating_system/tool}/windows_shell"
-    if [[ ! -r "$shell_script" ]]; then
-        shell_script="$checkout/operating_system/operating_system-windows/tool/windows_shell"
-    fi
-    if [[ ! -r "$shell_script" ]]; then
-        printf 'Missing Windows workspace shell: %s\n' "$shell_script" >&2
+run_project_shell() {
+    unset -f run_project_shell
+    local project entry
+    project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || return 1
+    entry="${OPERATING_SYSTEM_TOOL_FOLDER:-$HOME/code/operating_system/tool}/posix/shell"
+    if [[ ! -r "$entry" ]]; then
+        printf 'Missing shared shell: %s. Set OPERATING_SYSTEM_TOOL_FOLDER to the shared tool checkout.\n' "$entry" >&2
         return 1
     fi
+    export PROJECT_ROOT_FOLDER="$project"
     if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
-        CA2_PROJECT_ROOT="$checkout" . "$shell_script" "$@"
+        . "$entry" "$@"
     else
-        cd -- "$checkout" || return 1
-        CA2_PROJECT_ROOT="$checkout" exec bash "$shell_script" "$@"
+        cd -- "$project" || return 1
+        exec bash "$entry" "$@"
     fi
 }
 
-run_workspace_shell "$@"
+run_project_shell "$@"
