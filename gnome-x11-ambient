@@ -1,0 +1,13 @@
+#!/bin/sh
+gnome_pid=$(pgrep -u "$(id -u)" -x gnome-shell | head -n 1)
+if [ -z "$gnome_pid" ]; then
+    echo "Log in to GNOME on FreeBSD first." >&2
+    return 1
+fi
+
+gnome_env=$(procstat -e "$gnome_pid" | tr ' ' '\n')
+DISPLAY=$(printf '%s\n' "$gnome_env" | sed -n 's/^DISPLAY=//p')
+XAUTHORITY=$(printf '%s\n' "$gnome_env" | sed -n 's/^XAUTHORITY=//p')
+DBUS_SESSION_BUS_ADDRESS=$(printf '%s\n' "$gnome_env" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
+XDG_CURRENT_DESKTOP=$(printf '%s\n' "$gnome_env" | sed -n 's/^XDG_CURRENT_DESKTOP=//p')
+export DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP
