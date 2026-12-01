@@ -5,15 +5,18 @@
       <paths name="15-1-freebsd-gnome-canada (572e1292-2c80-4928-968e-3ecd37125bf8)">
         <serverdata>
           <mappings>
+            <mapping local="$PROJECT_DIR$" web="/" />
+          </mappings>
+        </serverdata>
+      </paths>
+      <paths name="15-1-freebsd-kde-canada2 (5f623bee-5db2-4149-af9d-0d9829d22273)">
+        <serverdata>
+          <mappings>
             <mapping deploy="/code/main" local="$PROJECT_DIR$" />
           </mappings>
           <excludedPaths>
-            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release" />
-            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug" />
-            <excludedPath local="true" path="$PROJECT_DIR$/build/freebsd/gnome/15/amd64/release" />
-            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release" />
-            <excludedPath local="true" path="$PROJECT_DIR$/build/freebsd/gnome/15/amd64/debug" />
-            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release-15-1-freebsd-kde-canada2" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug-15-1-freebsd-kde-canada2" />
           </excludedPaths>
         </serverdata>
       </paths>
