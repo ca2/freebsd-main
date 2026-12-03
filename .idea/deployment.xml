@@ -12,8 +12,12 @@
       <paths name="15-1-freebsd-gnome-fox (2c0d55f7-2d59-4300-ade3-abda71cf920c)">
         <serverdata>
           <mappings>
-            <mapping local="$PROJECT_DIR$" web="/" />
+            <mapping deploy="/code/main" local="$PROJECT_DIR$" />
           </mappings>
+          <excludedPaths>
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release-15-1-freebsd-gnome-fox" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug-15-1-freebsd-gnome-fox" />
+          </excludedPaths>
         </serverdata>
       </paths>
       <paths name="15-1-freebsd-kde-canada2 (5f623bee-5db2-4149-af9d-0d9829d22273)">
