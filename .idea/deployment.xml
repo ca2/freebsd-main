@@ -2,6 +2,13 @@
 <project version="4">
   <component name="PublishConfigData" remoteFilesAllowedToDisappearOnAutoupload="false">
     <serverData>
+      <paths name="15-1-freebsd-gnome-canada (572e1292-2c80-4928-968e-3ecd37125bf8)">
+        <serverdata>
+          <mappings>
+            <mapping local="$PROJECT_DIR$" web="/" />
+          </mappings>
+        </serverdata>
+      </paths>
       <paths name="15-1-freebsd-gnome-fox (2c0d55f7-2d59-4300-ade3-abda71cf920c)">
         <serverdata>
           <mappings>
@@ -11,6 +18,46 @@
             <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release-15-1-freebsd-gnome-fox" />
             <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug-15-1-freebsd-gnome-fox" />
           </excludedPaths>
+        </serverdata>
+      </paths>
+      <paths name="15-1-freebsd-kde-canada2 (5f623bee-5db2-4149-af9d-0d9829d22273)">
+        <serverdata>
+          <mappings>
+            <mapping deploy="/code/main" local="$PROJECT_DIR$" />
+          </mappings>
+          <excludedPaths>
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug-15-1-freebsd-kde-canada2" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release-15-1-freebsd-kde-canada2" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release-15-1-freebsd-kde-canada2" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug-15-1-freebsd-kde-canada2" />
+          </excludedPaths>
+        </serverdata>
+      </paths>
+      <paths name="15-1-freebsd-xfce-canada5 (a00bbe16-89dc-479a-b8ca-fb9cf1919bd2)">
+        <serverdata>
+          <mappings>
+            <mapping deploy="/code/main" local="$PROJECT_DIR$" />
+          </mappings>
+          <excludedPaths>
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug-15-1-freebsd-xfce-canada5" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release-15-1-freebsd-xfce-canada5" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-debug-15-1-freebsd-xfce-canada5" />
+            <excludedPath local="true" path="$PROJECT_DIR$/cmake-build-release-15-1-freebsd-xfce-canada5" />
+          </excludedPaths>
+        </serverdata>
+      </paths>
+      <paths name="Haiku (8c46edee-e154-4bc2-8746-dbc820062b88)">
+        <serverdata>
+          <mappings>
+            <mapping local="$PROJECT_DIR$" web="/" />
+          </mappings>
+        </serverdata>
+      </paths>
+      <paths name="Remote Solaris (4ae27014-4556-43ff-9e97-080a63f85925)">
+        <serverdata>
+          <mappings>
+            <mapping local="$PROJECT_DIR$" web="/" />
+          </mappings>
         </serverdata>
       </paths>
     </serverData>
