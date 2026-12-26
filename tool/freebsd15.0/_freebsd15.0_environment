@@ -1,0 +1,53 @@
+# Source this file in any CLion FreeBSD 15.0 Remote SSH toolchain or shell.
+# Compatible with both POSIX sh and bash.
+if [ -n "${BASH_SOURCE:-}" ]; then
+    _freebsd15_env_script="${BASH_SOURCE[0]}"
+else
+    _freebsd15_env_script="$0"
+fi
+_freebsd15_env_dir="$(cd -- "$(dirname -- "$_freebsd15_env_script")" && pwd -P)"
+if [ ! -f "$_freebsd15_env_dir/toolchain.cmake" ] && [ -f "$HOME/code/operating_system/tool/freebsd15.0/toolchain.cmake" ]; then
+    _freebsd15_env_dir="$HOME/code/operating_system/tool/freebsd15.0"
+fi
+
+export CMAKE_TOOLCHAIN_FILE="$_freebsd15_env_dir/toolchain.cmake"
+export __FREEBSD_BASELINE_BUILD=1
+export __FREEBSD_BASELINE_RELEASE=15.0
+export __SYSTEM=freebsd
+export __SYSTEM_FAMILY=freebsd
+export __OPERATING_SYSTEM=freebsd
+export __SYSTEM_BRANCH=baseline
+export __SYSTEM_RELEASE=15.0
+export __AMBIENT=none
+export __SYSTEM_ARCHITECTURE="$(uname -m)"
+case "$__SYSTEM_ARCHITECTURE" in
+    amd64|x86_64)
+        export __SYSTEM_AMBIENT_RELEASE_ARCHITECTURE=freebsd/x64
+        export CA2_FREEBSD15_TARGET=x86_64-unknown-freebsd15.0
+        ;;
+    arm64|aarch64)
+        export __SYSTEM_AMBIENT_RELEASE_ARCHITECTURE=freebsd/arm64
+        export CA2_FREEBSD15_TARGET=aarch64-unknown-freebsd15.0
+        ;;
+    *)
+        export __SYSTEM_AMBIENT_RELEASE_ARCHITECTURE="freebsd/none/15.0/$__SYSTEM_ARCHITECTURE"
+        export CA2_FREEBSD15_TARGET="${__SYSTEM_ARCHITECTURE}-unknown-freebsd15.0"
+        ;;
+esac
+export __SYSTEM_STANDARD_PACKAGE_FILE_EXTENSION=pkg
+export CA2_FREEBSD15_SYSROOT="${CA2_FREEBSD15_SYSROOT:-$HOME/code/operating_system/freebsd15.0-toolchain/sysroot}"
+
+# Prevent host /usr/local dynamic libraries and headers from leaking into builds.
+unset LD_LIBRARY_PATH
+unset LD_PRELOAD
+unset CPATH
+unset C_INCLUDE_PATH
+unset CPLUS_INCLUDE_PATH
+unset LIBRARY_PATH
+unset PKG_CONFIG_PATH
+unset PKG_CONFIG_SYSROOT_DIR
+export PKG_CONFIG_SYSTEM_INCLUDE_PATH="/usr/include"
+export PKG_CONFIG_SYSTEM_LIBRARY_PATH="/usr/lib:/lib"
+export PKG_CONFIG_LIBDIR="${CA2_FREEBSD15_PKG_CONFIG_LIBDIR:-$HOME/code/operating_system/storage-freebsd/third/lib/pkgconfig:$HOME/code/operating_system/storage-freebsd/third/libdata/pkgconfig:$HOME/code/operating_system/external_build/_prefix/lib/pkgconfig:$HOME/code/operating_system/external_build/_prefix/pkgconfig:$CA2_FREEBSD15_SYSROOT/usr/libdata/pkgconfig}"
+
+unset _freebsd15_env_script _freebsd15_env_dir

@@ -1,0 +1,102 @@
+#!/bin/sh
+# Audit FreeBSD ELF binaries and shared libraries to verify:
+#   1. No unintended host /usr/local dynamic libraries in DT_NEEDED.
+#   2. No FreeBSD base symbol versions newer than 15.0 (FBSD_1.8).
+#
+# Usage: audit_elf [--allow-colocated <dir>] <elf-file> [elf-file...]
+set -eu
+
+colocated_dir=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --allow-colocated)
+            colocated_dir="$2"
+            shift 2
+            ;;
+        -h|--help)
+            printf 'Usage: %s [--allow-colocated <dir>] <elf-file>...\n' "$0"
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            printf 'Unknown option: %s\n' "$1" >&2
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [ "$#" -eq 0 ]; then
+    printf 'Usage: %s [--allow-colocated <dir>] <elf-file>...\n' "$0" >&2
+    exit 2
+fi
+
+is_allowed_base_lib() {
+    case "$1" in
+        libc.so.7|libthr.so.3|libm.so.5|libc++.so.1|libcxxrt.so.1|\
+        libgcc_s.so.1|librt.so.1|libexecinfo.so.1|libutil.so.9|\
+        libdl.so.1|libpthread.so.0|libz.so.6|libelf.so.2|libkvm.so.7|\
+        libcrypto.so.35|libssl.so.35|libarchive.so.7|libbz2.so.4|liblzma.so.5)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+failures=0
+
+for elf in "$@"; do
+    if [ ! -f "$elf" ]; then
+        printf 'FAIL: missing file: %s\n' "$elf" >&2
+        failures=$((failures + 1))
+        continue
+    fi
+
+    elf_dir="$(cd -- "$(dirname -- "$elf")" && pwd -P)"
+    search_dir="${colocated_dir:-$elf_dir}"
+
+    # 1. Check DT_NEEDED entries
+    needed="$(readelf -d "$elf" 2>/dev/null | sed -n 's/.*(NEEDED).*Shared library: \[\(.*\)\]/\1/p')"
+    for lib in $needed; do
+        if is_allowed_base_lib "$lib"; then
+            continue
+        fi
+        if [ -f "$search_dir/$lib" ]; then
+            continue
+        fi
+        printf 'FAIL [%s]: disallowed external DT_NEEDED: %s (not FreeBSD 15.0 base and not colocated in %s)\n' \
+            "$elf" "$lib" "$search_dir" >&2
+        failures=$((failures + 1))
+    done
+
+    # 2. Check FreeBSD base symbol versions (15.0 max is FBSD_1.8; flag FBSD_1.9+ or FBSD_2.x)
+    bad_syms="$(readelf -V "$elf" 2>/dev/null | grep -oE 'FBSD_[0-9]+\.[0-9]+' | sort -u | awk -F'[_.]' '
+        ($2 > 1) || ($2 == 1 && $3 > 8) { print }
+    ' || true)"
+    if [ -n "$bad_syms" ]; then
+        printf 'FAIL [%s]: requires FreeBSD symbol version newer than 15.0 (FBSD_1.8): %s\n' \
+            "$elf" "$(printf '%s' "$bad_syms" | tr '\n' ' ')" >&2
+        failures=$((failures + 1))
+    fi
+
+    # 3. Check RPATH/RUNPATH does not hardcode /usr/local/lib
+    bad_rpath="$(readelf -d "$elf" 2>/dev/null | grep -E '\((RPATH|RUNPATH)\)' | grep '/usr/local/lib' || true)"
+    if [ -n "$bad_rpath" ]; then
+        printf 'FAIL [%s]: RPATH/RUNPATH references /usr/local/lib: %s\n' "$elf" "$bad_rpath" >&2
+        failures=$((failures + 1))
+    fi
+done
+
+if [ "$failures" -gt 0 ]; then
+    printf 'ELF audit FAILED (%d issue(s)).\n' "$failures" >&2
+    exit 1
+fi
+
+printf 'ELF audit OK (%d file(s) verified against FreeBSD 15.0 baseline).\n' "$#"

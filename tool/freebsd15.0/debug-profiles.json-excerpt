@@ -1,0 +1,5 @@
+      "type": "lldb",
+      "name": "FreeBSD 15.0 LLDB (15-1-freebsd-kde-canada2)",
+      "settings": {
+        "executable": "/home/camilo/code/operating_system/tool/freebsd15.0/bin/lldb"
+      }

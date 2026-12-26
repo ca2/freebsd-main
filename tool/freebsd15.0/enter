@@ -1,0 +1,85 @@
+#!/bin/sh
+set -eu
+
+tool="$(basename -- "$0")"
+script="$(realpath -- "$0")"
+freebsd15_dir="$(cd -- "$(dirname -- "$script")" && pwd -P)"
+code_root="$(cd -- "$freebsd15_dir/../../.." 2>/dev/null && pwd -P || printf '%s' "$HOME/code")"
+
+if [ -n "${CA2_FREEBSD15_SYSROOT:-}" ]; then
+    sysroot="$CA2_FREEBSD15_SYSROOT"
+elif [ -f "$code_root/operating_system/freebsd15.0-toolchain/sysroot/usr/include/sys/param.h" ]; then
+    sysroot="$code_root/operating_system/freebsd15.0-toolchain/sysroot"
+elif [ -f "$HOME/code/operating_system/freebsd15.0-toolchain/sysroot/usr/include/sys/param.h" ]; then
+    sysroot="$HOME/code/operating_system/freebsd15.0-toolchain/sysroot"
+else
+    sysroot="$code_root/main/build/freebsd15.0-toolchain/sysroot"
+fi
+
+arch="$(uname -m)"
+case "$arch" in
+    amd64|x86_64) target="x86_64-unknown-freebsd15.0" ;;
+    arm64|aarch64) target="aarch64-unknown-freebsd15.0" ;;
+    *) target="${arch}-unknown-freebsd15.0" ;;
+esac
+
+if [ ! -f "$sysroot/usr/include/sys/param.h" ] || [ ! -f "$sysroot/lib/libc.so.7" ]; then
+    printf 'FreeBSD 15.0 sysroot is missing at %s\nRun %s/setup_rootfs first.\n' "$sysroot" "$freebsd15_dir" >&2
+    exit 1
+fi
+
+# Source baseline environment variables (without leaking host /usr/local paths).
+export CA2_FREEBSD15_SYSROOT="$sysroot"
+export CA2_FREEBSD15_TARGET="$target"
+. "$freebsd15_dir/_freebsd15.0_environment"
+
+# Ensure host build tools in /usr/local/bin and base tools in /usr/bin are reachable,
+# while keeping compiler/linker/pkg-config strictly isolated to the 15.0 sysroot.
+export PATH="$freebsd15_dir/bin:/usr/bin:/bin:/usr/local/bin"
+export CA2_FREEBSD15_ACTIVE=1
+
+case "$tool" in
+    clang)
+        real_cc="${CA2_FREEBSD15_CC:-/usr/bin/clang}"
+        exec "$real_cc" --target="$target" --sysroot="$sysroot" "$@"
+        ;;
+    clang++)
+        real_cxx="${CA2_FREEBSD15_CXX:-/usr/bin/clang++}"
+        exec "$real_cxx" --target="$target" --sysroot="$sysroot" "$@"
+        ;;
+    cmake)
+        real_cmake="${CA2_FREEBSD15_CMAKE:-/usr/local/bin/cmake}"
+        exec "$real_cmake" "$@"
+        ;;
+    ninja)
+        real_ninja="${CA2_FREEBSD15_NINJA:-/usr/local/bin/ninja}"
+        exec "$real_ninja" "$@"
+        ;;
+    lldb)
+        real_lldb="${CA2_FREEBSD15_LLDB:-/usr/bin/lldb}"
+        exec "$real_lldb" "$@"
+        ;;
+    gdb)
+        real_gdb="${CA2_FREEBSD15_GDB:-/usr/local/bin/gdb}"
+        exec "$real_gdb" "$@"
+        ;;
+    pkg-config)
+        real_pkgconf="${CA2_FREEBSD15_PKG_CONFIG:-/usr/local/bin/pkg-config}"
+        if [ ! -x "$real_pkgconf" ] && [ -x /usr/local/bin/pkgconf ]; then
+            real_pkgconf=/usr/local/bin/pkgconf
+        fi
+        exec "$real_pkgconf" "$@"
+        ;;
+    enter)
+        export CC="$freebsd15_dir/bin/clang"
+        export CXX="$freebsd15_dir/bin/clang++"
+        if [ "$#" -eq 0 ]; then
+            exec "${SHELL:-/bin/sh}"
+        fi
+        exec "$@"
+        ;;
+    *)
+        printf 'Unknown FreeBSD 15.0 tool wrapper: %s\n' "$tool" >&2
+        exit 2
+        ;;
+esac

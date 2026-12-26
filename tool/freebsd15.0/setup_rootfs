@@ -1,0 +1,141 @@
+#!/bin/sh
+# Create and verify the unprivileged FreeBSD 15.0-RELEASE baseline sysroot
+# used by tool/freebsd15.0/enter on FreeBSD 15.0 / 15.1+ hosts, without sudo.
+set -eu
+
+script="$(realpath -- "$0")"
+here="$(cd -- "$(dirname -- "$script")" && pwd -P)"
+shared_root="${HOME}/code/operating_system"
+sysroot="${CA2_FREEBSD15_SYSROOT:-$shared_root/freebsd15.0-toolchain/sysroot}"
+check_only=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --check) check_only=1 ;;
+        -h|--help)
+            printf 'Usage: %s [--check]\n' "$0"
+            printf 'Destination sysroot: %s\n' "$sysroot"
+            exit 0
+            ;;
+        *)
+            printf 'Unknown option: %s\n' "$arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ "$(id -u)" -eq 0 ]; then
+    printf 'Run as your regular user (no sudo/root required).\n' >&2
+    exit 1
+fi
+
+arch="$(uname -m)"
+case "$arch" in
+    amd64)
+        base_sha256="ac0c933cc02ee8af4da793f551e4a9a15cdcf0e67851290b1e8c19dd6d30bba8"
+        target="x86_64-unknown-freebsd15.0"
+        ;;
+    arm64)
+        base_sha256="d63d5c5bd01a1e2d8b990102abd5077a26e8232bb1d02234deaed420e71f1343"
+        target="aarch64-unknown-freebsd15.0"
+        ;;
+    *)
+        printf 'Unsupported FreeBSD architecture: %s (expected amd64 or arm64)\n' "$arch" >&2
+        exit 1
+        ;;
+esac
+
+base_url="${CA2_FREEBSD15_BASE_URL:-http://ftp-archive.freebsd.org/pub/FreeBSD-Archive/old-releases/${arch}/15.0-RELEASE/base.txz}"
+
+for cmd in fetch tar sha256 readelf /usr/bin/clang /usr/bin/clang++; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        printf 'Missing required host command: %s\n' "$cmd" >&2
+        exit 1
+    fi
+done
+
+mkdir -p "$(dirname -- "$sysroot")" "$shared_root/storage-freebsd" "$shared_root/external_build"
+
+if [ "$check_only" -eq 1 ]; then
+    if [ ! -f "$sysroot/usr/include/sys/param.h" ]; then
+        printf 'No FreeBSD 15.0 sysroot found at %s\n' "$sysroot" >&2
+        exit 1
+    fi
+else
+    if [ ! -f "$sysroot/usr/include/sys/param.h" ]; then
+        if [ -e "$sysroot" ] && [ -n "$(ls -A "$sysroot" 2>/dev/null || true)" ]; then
+            printf 'Refusing to overwrite non-empty directory: %s\n' "$sysroot" >&2
+            exit 1
+        fi
+        workdir="$(mktemp -d "$(dirname -- "$sysroot")/.setup-freebsd15.XXXXXX")"
+        trap 'rm -rf "$workdir"' EXIT INT TERM
+
+        archive="$workdir/base.txz"
+        printf 'Downloading FreeBSD 15.0-RELEASE (%s) base.txz...\n' "$arch"
+        fetch -o "$archive" "$base_url"
+
+        actual_sha256="$(sha256 -q "$archive")"
+        if [ "$actual_sha256" != "$base_sha256" ]; then
+            printf 'SHA256 mismatch for base.txz!\n  expected: %s\n  actual:   %s\n' "$base_sha256" "$actual_sha256" >&2
+            exit 1
+        fi
+        printf 'SHA256 verified: %s\n' "$actual_sha256"
+
+        staging="$workdir/sysroot"
+        mkdir -p "$staging"
+        printf 'Extracting base.txz into unprivileged sysroot...\n'
+        # --no-same-owner --no-same-permissions --no-fflags avoids root-only schg/chown errors.
+        tar --no-same-owner --no-same-permissions --no-fflags -xJf "$archive" -C "$staging"
+
+        # Ensure user can cleanly read/replace/remove sysroot files later.
+        chmod -R u+rwX "$staging"
+
+        rmdir "$sysroot" 2>/dev/null || true
+        mv "$staging" "$sysroot"
+        rm -rf "$workdir"
+        trap - EXIT INT TERM
+    else
+        printf 'Using existing sysroot at %s\n' "$sysroot"
+    fi
+fi
+
+# Verify sysroot version, C++20 compilation, zero /usr/local DT_NEEDED, and runtime execution.
+osreldate="$(awk '/^#define[[:space:]]+__FreeBSD_version[[:space:]]+/ { print $3; exit }' "$sysroot/usr/include/sys/param.h")"
+printf 'Sysroot __FreeBSD_version: %s\n' "$osreldate"
+case "$osreldate" in
+    1500*) ;;
+    *)
+        printf 'Expected FreeBSD 15.0 __FreeBSD_version (1500xxx), got %s\n' "$osreldate" >&2
+        exit 1
+        ;;
+esac
+
+probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/ca2-freebsd15-probe.XXXXXX")"
+trap 'rm -rf "$probe_dir"' EXIT INT TERM
+
+cat >"$probe_dir/probe.cpp" <<'EOF'
+#include <dlfcn.h>
+#include <format>
+#include <iostream>
+#include <sys/param.h>
+
+int main() {
+    std::cout << std::format("FreeBSD baseline __FreeBSD_version={}\n", __FreeBSD_version);
+    return 0;
+}
+EOF
+
+CA2_FREEBSD15_SYSROOT="$sysroot" "$here/bin/clang++" -std=c++20 -O2 \
+    -Wl,-z,origin -Wl,-rpath,'$ORIGIN' \
+    "$probe_dir/probe.cpp" -o "$probe_dir/probe"
+
+"$probe_dir/probe"
+
+if [ -x "$here/audit_elf" ]; then
+    "$here/audit_elf" "$probe_dir/probe"
+fi
+
+rm -rf "$probe_dir"
+trap - EXIT INT TERM
+
+printf 'FreeBSD 15.0 baseline sysroot ready at %s (%s)\n' "$sysroot" "$target"

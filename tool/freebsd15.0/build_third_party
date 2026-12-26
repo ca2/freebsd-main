@@ -1,0 +1,334 @@
+#!/bin/sh
+# Build third-party shared libraries against the FreeBSD 15.0-RELEASE sysroot
+# with RUNPATH=$ORIGIN, installing into ~/code/operating_system/storage-freebsd/third
+# so they can be staged directly into the ca2 executable output folder.
+#
+# Usage: build_third_party [package...]
+# Packages: sqlite3 libidn pcre2 curl libinotify libarchive-pc
+# Default (no args): builds core packages.
+set -eu
+
+script="$(realpath -- "$0")"
+tool_dir="$(cd -- "$(dirname -- "$script")" && pwd -P)"
+prefix="${CA2_FREEBSD15_THIRD_PREFIX:-$HOME/code/operating_system/storage-freebsd/third}"
+work_root="${CA2_FREEBSD15_BUILD_ROOT:-$HOME/code/operating_system/external_build/freebsd15.0}"
+src_dir="$work_root/src"
+build_dir="$work_root/build"
+jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+mkdir -p "$prefix/lib/pkgconfig" "$prefix/include" "$src_dir" "$build_dir"
+
+# Load FreeBSD 15.0 baseline environment and wrappers.
+. "$tool_dir/_freebsd15.0_environment"
+export PATH="$tool_dir/bin:/usr/bin:/bin:/usr/local/bin"
+export CC="$tool_dir/bin/clang"
+export CXX="$tool_dir/bin/clang++"
+export AR="/usr/bin/ar"
+export RANLIB="/usr/bin/ranlib"
+export NM="/usr/bin/nm"
+export STRIP="/usr/bin/strip"
+export PKG_CONFIG="$tool_dir/bin/pkg-config"
+
+export CFLAGS="-O2 -fPIC -I$prefix/include"
+export CXXFLAGS="-O2 -fPIC -I$prefix/include"
+# Note: Do NOT put unquoted $ORIGIN in exported LDFLAGS because CMake/Ninja
+# passes LDFLAGS through sh (which would expand $ORIGIN to empty).
+# CMake builds get $ORIGIN automatically from toolchain.cmake.
+export LDFLAGS="-L$prefix/lib -Wl,-z,origin -Wl,--enable-new-dtags"
+
+fetch_file() {
+    url="$1"
+    out="$2"
+    if [ -f "$out" ]; then
+        return 0
+    fi
+    printf 'Fetching %s ...\n' "$url"
+    tmp="$out.part"
+    rm -f "$tmp"
+    curl -fL --retry 3 -o "$tmp" "$url"
+    mv "$tmp" "$out"
+}
+
+audit_prefix_libs() {
+    libs=""
+    for f in "$prefix"/lib/*.so*; do
+        [ -f "$f" ] && [ ! -L "$f" ] && libs="$libs $f"
+    done
+    if [ -n "$libs" ]; then
+        # shellcheck disable=SC2086
+        "$tool_dir/audit_elf" --allow-colocated "$prefix/lib" $libs
+    fi
+}
+
+build_base_pcs() {
+    printf '=== Writing FreeBSD 15.0 base .pc stubs (sysroot-safe, no -I/usr/include or -L/usr/lib) ===\n'
+    cat >"$prefix/lib/pkgconfig/libarchive.pc" <<'EOF'
+Name: libarchive
+Description: FreeBSD 15.0 base libarchive
+Version: 3.7.7
+Libs: -larchive
+Cflags:
+EOF
+    cat >"$prefix/lib/pkgconfig/zlib.pc" <<'EOF'
+Name: zlib
+Description: FreeBSD 15.0 base zlib
+Version: 1.3.1
+Libs: -lz
+Cflags:
+EOF
+    cat >"$prefix/lib/pkgconfig/libcrypto.pc" <<'EOF'
+Name: OpenSSL-libcrypto
+Description: FreeBSD 15.0 base libcrypto
+Version: 3.5.4
+Libs: -lcrypto
+Cflags:
+EOF
+    cat >"$prefix/lib/pkgconfig/libssl.pc" <<'EOF'
+Name: OpenSSL-libssl
+Description: FreeBSD 15.0 base libssl
+Version: 3.5.4
+Requires.private: libcrypto
+Libs: -lssl -lcrypto
+Cflags:
+EOF
+    cat >"$prefix/lib/pkgconfig/openssl.pc" <<'EOF'
+Name: OpenSSL
+Description: FreeBSD 15.0 base OpenSSL
+Version: 3.5.4
+Requires: libssl libcrypto
+EOF
+    cat >"$prefix/lib/pkgconfig/bzip2.pc" <<'EOF'
+Name: bzip2
+Description: FreeBSD 15.0 base bzip2
+Version: 1.0.8
+Libs: -lbz2
+Cflags:
+EOF
+}
+
+build_sqlite3() {
+    printf '=== Building sqlite3 (3.49.1) ===\n'
+    ver="3490100"
+    year="2025"
+    tarball="$src_dir/sqlite-amalgamation-${ver}.zip"
+    fetch_file "https://www.sqlite.org/${year}/sqlite-amalgamation-${ver}.zip" "$tarball"
+
+    rm -rf "$build_dir/sqlite3"
+    mkdir -p "$build_dir/sqlite3"
+    tar -xf "$tarball" -C "$build_dir/sqlite3"
+    sdir="$build_dir/sqlite3/sqlite-amalgamation-${ver}"
+
+    "$CC" $CFLAGS -shared \
+        -DSQLITE_THREADSAFE=1 \
+        -DSQLITE_ENABLE_FTS4 \
+        -DSQLITE_ENABLE_FTS5 \
+        -DSQLITE_ENABLE_JSON1 \
+        -DSQLITE_ENABLE_RTREE \
+        -DSQLITE_ENABLE_COLUMN_METADATA \
+        -DSQLITE_ENABLE_UNLOCK_NOTIFY \
+        -Wl,-soname,libsqlite3.so.0 \
+        -Wl,-z,origin -Wl,--enable-new-dtags -Wl,-rpath,'$ORIGIN' \
+        -o "$prefix/lib/libsqlite3.so.0.8.6" \
+        "$sdir/sqlite3.c" -lpthread -lm -ldl
+
+    ln -sf libsqlite3.so.0.8.6 "$prefix/lib/libsqlite3.so.0"
+    ln -sf libsqlite3.so.0 "$prefix/lib/libsqlite3.so"
+    cp "$sdir/sqlite3.h" "$sdir/sqlite3ext.h" "$prefix/include/"
+
+    cat >"$prefix/lib/pkgconfig/sqlite3.pc" <<EOF
+prefix=$prefix
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: SQLite
+Description: SQL database engine
+Version: 3.49.1
+Libs: -L\${libdir} -lsqlite3
+Libs.private: -lpthread -lm
+Cflags: -I\${includedir}
+EOF
+}
+
+build_pcre2() {
+    printf '=== Building pcre2 (10.45) ===\n'
+    ver="10.45"
+    tarball="$src_dir/pcre2-${ver}.tar.gz"
+    fetch_file "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${ver}/pcre2-${ver}.tar.gz" "$tarball"
+
+    rm -rf "$build_dir/pcre2"
+    mkdir -p "$build_dir/pcre2"
+    tar -xzf "$tarball" -C "$build_dir/pcre2"
+    sdir="$build_dir/pcre2/pcre2-${ver}"
+
+    "$tool_dir/bin/cmake" -G Ninja \
+        -S "$sdir" -B "$build_dir/pcre2/out" \
+        -DCMAKE_TOOLCHAIN_FILE="$tool_dir/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DBUILD_SHARED_LIBS=ON \
+        -DBUILD_STATIC_LIBS=OFF \
+        -DPCRE2_BUILD_PCRE2_8=ON \
+        -DPCRE2_BUILD_PCRE2_16=ON \
+        -DPCRE2_BUILD_PCRE2_32=ON \
+        -DPCRE2_BUILD_PCRE2GREP=OFF \
+        -DPCRE2_BUILD_TESTS=OFF
+    "$tool_dir/bin/cmake" --build "$build_dir/pcre2/out" -j "$jobs"
+    "$tool_dir/bin/cmake" --install "$build_dir/pcre2/out"
+}
+
+build_libidn() {
+    printf '=== Building libidn (1.42) ===\n'
+    ver="1.42"
+    tarball="$src_dir/libidn-${ver}.tar.gz"
+    fetch_file "https://ftp.gnu.org/gnu/libidn/libidn-${ver}.tar.gz" "$tarball"
+
+    rm -rf "$build_dir/libidn"
+    mkdir -p "$build_dir/libidn"
+    tar -xzf "$tarball" -C "$build_dir/libidn"
+    sdir="$build_dir/libidn/libidn-${ver}"
+
+    (
+        cd "$sdir"
+        ./configure \
+            --prefix="$prefix" \
+            --enable-shared \
+            --disable-static \
+            --disable-doc \
+            --disable-nls \
+            --disable-gtk-doc \
+            CFLAGS="$CFLAGS" \
+            LDFLAGS="$LDFLAGS -Wl,-rpath,'\$\$ORIGIN'"
+        make -j "$jobs"
+        make install
+    )
+}
+
+build_curl() {
+    printf '=== Building curl (8.12.1) ===\n'
+    ver="8.12.1"
+    tarball="$src_dir/curl-${ver}.tar.gz"
+    fetch_file "https://curl.se/download/curl-${ver}.tar.gz" "$tarball"
+
+    rm -rf "$build_dir/curl"
+    mkdir -p "$build_dir/curl"
+    tar -xzf "$tarball" -C "$build_dir/curl"
+    sdir="$build_dir/curl/curl-${ver}"
+
+    "$tool_dir/bin/cmake" -G Ninja \
+        -S "$sdir" -B "$build_dir/curl/out" \
+        -DCMAKE_TOOLCHAIN_FILE="$tool_dir/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DBUILD_SHARED_LIBS=ON \
+        -DBUILD_STATIC_LIBS=OFF \
+        -DBUILD_CURL_EXE=OFF \
+        -DBUILD_TESTING=OFF \
+        -DCURL_USE_OPENSSL=ON \
+        -DCURL_USE_LIBPSL=OFF \
+        -DCURL_USE_LIBSSH2=OFF \
+        -DUSE_NGHTTP2=OFF \
+        -DUSE_LIBIDN2=OFF \
+        -DCURL_BROTLI=OFF \
+        -DCURL_ZSTD=OFF \
+        -DCURL_DISABLE_LDAP=ON \
+        -DCURL_DISABLE_LDAPS=ON
+    "$tool_dir/bin/cmake" --build "$build_dir/curl/out" -j "$jobs"
+    "$tool_dir/bin/cmake" --install "$build_dir/curl/out"
+}
+
+build_libinotify() {
+    printf '=== Building libinotify-kqueue (20240724) ===\n'
+    ver="20240724"
+    tarball="$src_dir/libinotify-kqueue-${ver}.tar.gz"
+    fetch_file "https://github.com/libinotify-kqueue/libinotify-kqueue/archive/refs/tags/${ver}.tar.gz" "$tarball"
+
+    rm -rf "$build_dir/libinotify"
+    mkdir -p "$build_dir/libinotify"
+    tar -xzf "$tarball" -C "$build_dir/libinotify"
+    sdir="$build_dir/libinotify/libinotify-kqueue-${ver}"
+
+    # Compile directly into libinotify.so.0 with $ORIGIN RUNPATH (no autotools required).
+    srcs=""
+    for f in "$sdir"/*.c; do
+        case "$(basename -- "$f")" in
+            *test*) continue ;;
+            *) srcs="$srcs $f" ;;
+        esac
+    done
+
+    cat >"$build_dir/libinotify/config.h" <<'EOF'
+#define HAVE_STDBOOL_H 1
+#define HAVE__BOOL 1
+#define FLEXIBLE_ARRAY_MEMBER /**/
+#define HAVE_SYS_EVENT_H 1
+#define HAVE_SYS_STAT_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_INTTYPES_H 1
+#define HAVE_UNISTD_H 1
+#define HAVE_PTHREAD_BARRIER 1
+#define HAVE_OPENAT 1
+#define HAVE_FSTATAT 1
+#define HAVE_FDOPENDIR 1
+#define HAVE_STAT_ST_MTIM 1
+#define HAVE_NOTE_EXTEND 1
+#define HAVE_NOTE_ATTRIB 1
+#define HAVE_NOTE_LINK 1
+#define HAVE_NOTE_RENAME 1
+#define HAVE_NOTE_REVOKE 1
+#define HAVE_O_SYMLINK 0
+#define HAVE_O_EVTONLY 0
+#define HAVE_AT_SYMLINK_NOFOLLOW 1
+#define DIRFD_MACRO 1
+EOF
+
+    # shellcheck disable=SC2086
+    "$CC" $CFLAGS -shared \
+        -DHAVE_CONFIG_H \
+        -I"$build_dir/libinotify" -I"$sdir" \
+        -Wl,-soname,libinotify.so.0 \
+        -Wl,-z,origin -Wl,--enable-new-dtags -Wl,-rpath,'$ORIGIN' \
+        -o "$prefix/lib/libinotify.so.0.0.0" \
+        $srcs -lpthread
+
+    ln -sf libinotify.so.0.0.0 "$prefix/lib/libinotify.so.0"
+    ln -sf libinotify.so.0 "$prefix/lib/libinotify.so"
+    mkdir -p "$prefix/include/sys"
+    cp "$sdir/sys/inotify.h" "$prefix/include/sys/inotify.h"
+
+    cat >"$prefix/lib/pkgconfig/libinotify.pc" <<EOF
+prefix=$prefix
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: libinotify
+Description: Inotify library based on kqueue
+Version: ${ver}
+Libs: -L\${libdir} -linotify
+Cflags: -I\${includedir}
+EOF
+}
+
+if [ "$#" -eq 0 ]; then
+    set -- base-pcs sqlite3 pcre2 libidn curl libinotify
+fi
+
+for pkg in "$@"; do
+    case "$pkg" in
+        base-pcs|libarchive-pc) build_base_pcs ;;
+        sqlite3)       build_sqlite3 ;;
+        pcre2)         build_pcre2 ;;
+        libidn)        build_libidn ;;
+        curl|libcurl)  build_curl ;;
+        libinotify)    build_libinotify ;;
+        *)
+            printf 'Unknown package: %s\n' "$pkg" >&2
+            exit 2
+            ;;
+    esac
+done
+
+audit_prefix_libs
+printf 'All requested FreeBSD 15.0 baseline third-party libraries built and audited in %s\n' "$prefix"
