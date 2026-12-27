@@ -45,7 +45,7 @@ is_allowed_base_lib() {
     case "$1" in
         libc.so.7|libthr.so.3|libm.so.5|libc++.so.1|libcxxrt.so.1|\
         libgcc_s.so.1|librt.so.1|libexecinfo.so.1|libutil.so.9|\
-        libdl.so.1|libpthread.so.0|libz.so.6|libelf.so.2|libkvm.so.7|\
+        libdl.so.1|libpthread.so.0|libz.so.6|libelf.so.2|libkvm.so.7|libprocstat.so.1|\
         libcrypto.so.35|libssl.so.35|libarchive.so.7|libbz2.so.4|liblzma.so.5)
             return 0
             ;;
