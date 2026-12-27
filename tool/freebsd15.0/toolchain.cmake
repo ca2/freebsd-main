@@ -36,11 +36,21 @@ set(CMAKE_C_COMPILER_TARGET "${_freebsd15_target}" CACHE STRING "FreeBSD 15.0 C 
 set(CMAKE_CXX_COMPILER_TARGET "${_freebsd15_target}" CACHE STRING "FreeBSD 15.0 C++ target triple")
 set(CMAKE_MAKE_PROGRAM "${freebsd15_wrapper_directory}/ninja" CACHE FILEPATH "FreeBSD 15.0 Ninja wrapper")
 
+if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    set(_freebsd15_storage_arch "arm64")
+else()
+    set(_freebsd15_storage_arch "x64")
+endif()
+
 # Keep library/header/package discovery strictly inside the 15.0 sysroot and
 # ca2 private port/storage prefixes — never host /usr/local/lib.
 set(CMAKE_FIND_ROOT_PATH
     "${CA2_FREEBSD15_SYSROOT}"
+    "$ENV{HOME}/code/operating_system/storage-freebsd/${_freebsd15_storage_arch}/debug"
+    "$ENV{HOME}/code/operating_system/storage-freebsd/${_freebsd15_storage_arch}/release"
     "$ENV{HOME}/code/operating_system/storage-freebsd"
+    "$ENV{HOME}/code/operating_system/storage-freebsd/third"
+    "$ENV{HOME}/code/operating_system/storage-freebsd/x11-dev"
     "$ENV{HOME}/code/operating_system/external_build/_prefix")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)

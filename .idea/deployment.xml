@@ -9,7 +9,7 @@
           </mappings>
         </serverdata>
       </paths>
-      <paths name="FreeBSD15.0 (5f623bee-5db2-4149-af9d-0d9829d22273)">
+      <paths name="15-1-freebsd-kde-canada2 (5f623bee-5db2-4149-af9d-0d9829d22273)">
         <serverdata>
           <mappings>
             <mapping deploy="/code/main" local="$PROJECT_DIR$" />
@@ -25,13 +25,6 @@
         </serverdata>
       </paths>
       <paths name="Haiku (8c46edee-e154-4bc2-8746-dbc820062b88)">
-        <serverdata>
-          <mappings>
-            <mapping local="$PROJECT_DIR$" web="/" />
-          </mappings>
-        </serverdata>
-      </paths>
-      <paths name="Remote Host (99139b43-eafa-4baf-9a8d-ab8370dbc328)">
         <serverdata>
           <mappings>
             <mapping local="$PROJECT_DIR$" web="/" />

@@ -3,18 +3,23 @@
 #   1. No unintended host /usr/local dynamic libraries in DT_NEEDED.
 #   2. No FreeBSD base symbol versions newer than 15.0 (FBSD_1.8).
 #
-# Usage: audit_elf [--allow-colocated <dir>] <elf-file> [elf-file...]
+# Usage: audit_elf [--allow-colocated <dir>] [--allow-x11] <elf-file> [elf-file...]
 set -eu
 
 colocated_dir=""
+allow_x11=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --allow-colocated)
             colocated_dir="$2"
             shift 2
             ;;
+        --allow-x11)
+            allow_x11=1
+            shift
+            ;;
         -h|--help)
-            printf 'Usage: %s [--allow-colocated <dir>] <elf-file>...\n' "$0"
+            printf 'Usage: %s [--allow-colocated <dir>] [--allow-x11] <elf-file>...\n' "$0"
             exit 0
             ;;
         --)
@@ -32,7 +37,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$#" -eq 0 ]; then
-    printf 'Usage: %s [--allow-colocated <dir>] <elf-file>...\n' "$0" >&2
+    printf 'Usage: %s [--allow-colocated <dir>] [--allow-x11] <elf-file>...\n' "$0" >&2
     exit 2
 fi
 
@@ -42,6 +47,21 @@ is_allowed_base_lib() {
         libgcc_s.so.1|librt.so.1|libexecinfo.so.1|libutil.so.9|\
         libdl.so.1|libpthread.so.0|libz.so.6|libelf.so.2|libkvm.so.7|\
         libcrypto.so.35|libssl.so.35|libarchive.so.7|libbz2.so.4|liblzma.so.5)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_allowed_host_x11_lib() {
+    [ "$allow_x11" -eq 1 ] || return 1
+    case "$1" in
+        libX11.so.6|libX11-xcb.so.1|libXext.so.6|libXrender.so.1|libXrandr.so.2|\
+        libXi.so.6|libXfixes.so.3|libXcursor.so.1|libxcb.so.1|libxcb-randr.so.0|\
+        libxcb-shm.so.0|libxcb-render.so.0|libXau.so.6|libXdmcp.so.6|\
+        libGL.so.1|libEGL.so.1|libGLdispatch.so.0|libGLX.so.0)
             return 0
             ;;
         *)
@@ -66,6 +86,9 @@ for elf in "$@"; do
     needed="$(readelf -d "$elf" 2>/dev/null | sed -n 's/.*(NEEDED).*Shared library: \[\(.*\)\]/\1/p')"
     for lib in $needed; do
         if is_allowed_base_lib "$lib"; then
+            continue
+        fi
+        if is_allowed_host_x11_lib "$lib"; then
             continue
         fi
         if [ -f "$search_dir/$lib" ]; then

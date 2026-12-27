@@ -10,17 +10,29 @@ set -eu
 
 script="$(realpath -- "$0")"
 tool_dir="$(cd -- "$(dirname -- "$script")" && pwd -P)"
-prefix="${CA2_FREEBSD15_THIRD_PREFIX:-$HOME/code/operating_system/storage-freebsd/third}"
-work_root="${CA2_FREEBSD15_BUILD_ROOT:-$HOME/code/operating_system/external_build/freebsd15.0}"
+storage_root="${CA2_FREEBSD15_STORAGE_ROOT:-$HOME/code/operating_system/storage-freebsd}"
+external_root="${CA2_FREEBSD15_EXTERNAL_ROOT:-$HOME/code/operating_system/external_build}"
+port_prefix_root="${CA2_FREEBSD15_PORT_PREFIX_ROOT:-$external_root/_port}"
+shared_prefix="${CA2_FREEBSD15_THIRD_PREFIX:-$storage_root/third}"
+prefix="$shared_prefix"
+x11_prefix="${CA2_FREEBSD15_X11_DEV_PREFIX:-$storage_root/x11-dev}"
+work_root="${CA2_FREEBSD15_BUILD_ROOT:-$external_root/freebsd15.0}"
+host_tools="$external_root/host-tools"
 src_dir="$work_root/src"
 build_dir="$work_root/build"
 jobs="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
-mkdir -p "$prefix/lib/pkgconfig" "$prefix/include" "$src_dir" "$build_dir"
+case "$(uname -m)" in
+    amd64|x86_64) storage_arch="x64" ;;
+    arm64|aarch64) storage_arch="arm64" ;;
+    *) storage_arch="$(uname -m)" ;;
+esac
+
+mkdir -p "$shared_prefix/lib/pkgconfig" "$shared_prefix/include" "$port_prefix_root" "$x11_prefix/lib/pkgconfig" "$x11_prefix/include" "$src_dir" "$build_dir" "$host_tools/bin"
 
 # Load FreeBSD 15.0 baseline environment and wrappers.
 . "$tool_dir/_freebsd15.0_environment"
-export PATH="$tool_dir/bin:/usr/bin:/bin:/usr/local/bin"
+export PATH="$tool_dir/bin:$host_tools/bin:/usr/bin:/bin:/usr/local/bin"
 export CC="$tool_dir/bin/clang"
 export CXX="$tool_dir/bin/clang++"
 export AR="/usr/bin/ar"
@@ -35,6 +47,7 @@ export CXXFLAGS="-O2 -fPIC -I$prefix/include"
 # passes LDFLAGS through sh (which would expand $ORIGIN to empty).
 # CMake builds get $ORIGIN automatically from toolchain.cmake.
 export LDFLAGS="-L$prefix/lib -Wl,-z,origin -Wl,--enable-new-dtags"
+MESON_LINK_ARGS="['-L$prefix/lib','-Wl,-z,origin','-Wl,--enable-new-dtags','-Wl,-rpath,\$ORIGIN']"
 
 fetch_file() {
     url="$1"
@@ -311,18 +324,933 @@ Cflags: -I\${includedir}
 EOF
 }
 
+ensure_gmake() {
+    if command -v gmake >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -x "$host_tools/bin/gmake" ]; then
+        return 0
+    fi
+    printf '=== Bootstrapping host gmake (4.4.1) into %s ===\n' "$host_tools"
+    ver="4.4.1"
+    tarball="$src_dir/make-${ver}.tar.gz"
+    fetch_file "https://ftp.gnu.org/gnu/make/make-${ver}.tar.gz" "$tarball"
+    rm -rf "$build_dir/host-gmake"
+    mkdir -p "$build_dir/host-gmake"
+    tar -xzf "$tarball" -C "$build_dir/host-gmake"
+    (
+        cd "$build_dir/host-gmake/make-${ver}"
+        CC=/usr/bin/cc CFLAGS="-O2" LDFLAGS="" ./configure --prefix="$host_tools" --program-prefix=g --disable-nls
+        /bin/sh ./build.sh
+        cp make "$host_tools/bin/gmake"
+        chmod +x "$host_tools/bin/gmake"
+    )
+}
+
+ensure_meson() {
+    py="$(command -v python3 2>/dev/null || ls /usr/local/bin/python3.* 2>/dev/null | grep -E 'python3\.[0-9]+$' | head -n 1)"
+    if [ -n "$py" ] && ! command -v python3 >/dev/null 2>&1; then
+        ln -sf "$py" "$host_tools/bin/python3"
+    fi
+    if command -v meson >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -x "$host_tools/bin/meson" ]; then
+        return 0
+    fi
+    printf '=== Bootstrapping host meson (1.7.0) into %s ===\n' "$host_tools"
+    ver="1.7.0"
+    tarball="$src_dir/meson-${ver}.tar.gz"
+    fetch_file "https://github.com/mesonbuild/meson/releases/download/${ver}/meson-${ver}.tar.gz" "$tarball"
+    rm -rf "$host_tools/meson-${ver}"
+    tar -xzf "$tarball" -C "$host_tools"
+    cat >"$host_tools/bin/meson" <<EOF
+#!/bin/sh
+exec "$py" "$host_tools/meson-${ver}/meson.py" "\$@"
+EOF
+    chmod +x "$host_tools/bin/meson"
+}
+
+build_ffmpeg() {
+    ensure_gmake
+    printf '=== Building ffmpeg (9.0.2) ===\n'
+    ver="9.0.2"
+    tarball="$src_dir/ffmpeg-${ver}.tar.xz"
+    fetch_file "https://ffmpeg.org/releases/ffmpeg-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/ffmpeg"
+    mkdir -p "$build_dir/ffmpeg"
+    tar -xJf "$tarball" -C "$build_dir/ffmpeg"
+    sdir="$build_dir/ffmpeg/ffmpeg-${ver}"
+
+    (
+        cd "$sdir"
+        ./configure \
+            --prefix="$prefix" \
+            --cc="$CC" \
+            --cxx="$CXX" \
+            --ar="$AR" \
+            --ranlib="$RANLIB" \
+            --nm="$NM" \
+            --strip="$STRIP" \
+            --pkg-config="$PKG_CONFIG" \
+            --enable-shared \
+            --disable-static \
+            --disable-programs \
+            --disable-doc \
+            --disable-debug \
+            --disable-x86asm \
+            --disable-autodetect \
+            --enable-zlib \
+            --enable-bzlib \
+            --enable-pthreads \
+            --extra-cflags="$CFLAGS" \
+            --extra-ldflags="-L$prefix/lib -Wl,-z,origin -Wl,--enable-new-dtags -Wl,-rpath,'\$\$ORIGIN'"
+        gmake -j "$jobs"
+        gmake install
+    )
+}
+
+build_mpg123() {
+    printf '=== Building mpg123 (1.32.9) ===\n'
+    ver="1.32.9"
+    tarball="$src_dir/mpg123-${ver}.tar.bz2"
+    fetch_file "https://downloads.sourceforge.net/project/mpg123/mpg123/${ver}/mpg123-${ver}.tar.bz2" "$tarball"
+
+    rm -rf "$build_dir/mpg123"
+    mkdir -p "$build_dir/mpg123"
+    tar -xjf "$tarball" -C "$build_dir/mpg123"
+    sdir="$build_dir/mpg123/mpg123-${ver}"
+
+    "$tool_dir/bin/cmake" -G Ninja \
+        -S "$sdir/ports/cmake" -B "$build_dir/mpg123/out" \
+        -DCMAKE_TOOLCHAIN_FILE="$tool_dir/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DBUILD_SHARED_LIBS=ON \
+        -DBUILD_PROGRAMS=OFF \
+        -DBUILD_LIBOUT123=OFF \
+        -DBUILD_LIBSYN123=OFF
+    "$tool_dir/bin/cmake" --build "$build_dir/mpg123/out" -j "$jobs"
+    "$tool_dir/bin/cmake" --install "$build_dir/mpg123/out"
+}
+
+build_fluidsynth() {
+    printf '=== Building fluidsynth (2.6.3, osal=cpp11) ===\n'
+    ver="2.6.3"
+    tarball="$src_dir/fluidsynth-${ver}.tar.gz"
+    gcem_zip="$src_dir/gcem-012ae73c.zip"
+    fetch_file "https://codeload.github.com/FluidSynth/fluidsynth/tar.gz/refs/tags/v${ver}" "$tarball"
+    fetch_file "https://codeload.github.com/kthohr/gcem/zip/012ae73c6d0a2cb09ffe86475f5c6fba3926e200" "$gcem_zip"
+
+    rm -rf "$build_dir/fluidsynth"
+    mkdir -p "$build_dir/fluidsynth"
+    tar -xzf "$tarball" -C "$build_dir/fluidsynth"
+    tar -xf "$gcem_zip" -C "$build_dir/fluidsynth"
+    sdir="$build_dir/fluidsynth/fluidsynth-${ver}"
+    gcem_dir="$build_dir/fluidsynth/gcem-012ae73c6d0a2cb09ffe86475f5c6fba3926e200"
+
+    "$tool_dir/bin/cmake" -G Ninja \
+        -S "$sdir" -B "$build_dir/fluidsynth/out" \
+        -DCMAKE_TOOLCHAIN_FILE="$tool_dir/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DBUILD_SHARED_LIBS=ON \
+        -Dosal=cpp11 \
+        -DGCEM_INCLUDE_DIR="$gcem_dir/include" \
+        -Denable-alsa=OFF \
+        -Denable-aufile=ON \
+        -Denable-dbus=OFF \
+        -Denable-jack=OFF \
+        -Denable-ladspa=OFF \
+        -Denable-libsndfile=OFF \
+        -Denable-oss=ON \
+        -Denable-pipewire=OFF \
+        -Denable-portaudio=OFF \
+        -Denable-pulseaudio=OFF \
+        -Denable-readline=OFF \
+        -Denable-sdl2=OFF \
+        -Denable-sdl3=OFF \
+        -Denable-systemd=OFF \
+        -Denable-openmp=OFF
+    "$tool_dir/bin/cmake" --build "$build_dir/fluidsynth/out" -j "$jobs"
+    "$tool_dir/bin/cmake" --install "$build_dir/fluidsynth/out"
+}
+
+build_libpng() {
+    printf '=== Building libpng (1.6.47) ===\n'
+    ver="1.6.47"
+    tarball="$src_dir/libpng-${ver}.tar.xz"
+    fetch_file "https://downloads.sourceforge.net/project/libpng/libpng16/${ver}/libpng-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/libpng"
+    mkdir -p "$build_dir/libpng"
+    tar -xJf "$tarball" -C "$build_dir/libpng"
+    sdir="$build_dir/libpng/libpng-${ver}"
+
+    "$tool_dir/bin/cmake" -G Ninja \
+        -S "$sdir" -B "$build_dir/libpng/out" \
+        -DCMAKE_TOOLCHAIN_FILE="$tool_dir/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DPNG_SHARED=ON \
+        -DPNG_STATIC=OFF \
+        -DPNG_TESTS=OFF \
+        -DPNG_TOOLS=OFF
+    "$tool_dir/bin/cmake" --build "$build_dir/libpng/out" -j "$jobs"
+    "$tool_dir/bin/cmake" --install "$build_dir/libpng/out"
+}
+
+build_expat() {
+    printf '=== Building expat (2.6.4) ===\n'
+    ver="2.6.4"
+    tag="R_2_6_4"
+    tarball="$src_dir/expat-${ver}.tar.xz"
+    fetch_file "https://github.com/libexpat/libexpat/releases/download/${tag}/expat-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/expat"
+    mkdir -p "$build_dir/expat"
+    tar -xJf "$tarball" -C "$build_dir/expat"
+    sdir="$build_dir/expat/expat-${ver}"
+
+    "$tool_dir/bin/cmake" -G Ninja \
+        -S "$sdir" -B "$build_dir/expat/out" \
+        -DCMAKE_TOOLCHAIN_FILE="$tool_dir/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DEXPAT_SHARED_LIBS=ON \
+        -DEXPAT_BUILD_TOOLS=OFF \
+        -DEXPAT_BUILD_EXAMPLES=OFF \
+        -DEXPAT_BUILD_TESTS=OFF \
+        -DEXPAT_BUILD_DOCS=OFF
+    "$tool_dir/bin/cmake" --build "$build_dir/expat/out" -j "$jobs"
+    "$tool_dir/bin/cmake" --install "$build_dir/expat/out"
+}
+
+build_freetype() {
+    printf '=== Building freetype (2.13.3) ===\n'
+    ver="2.13.3"
+    tarball="$src_dir/freetype-${ver}.tar.xz"
+    fetch_file "https://downloads.sourceforge.net/project/freetype/freetype2/${ver}/freetype-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/freetype"
+    mkdir -p "$build_dir/freetype"
+    tar -xJf "$tarball" -C "$build_dir/freetype"
+    sdir="$build_dir/freetype/freetype-${ver}"
+
+    "$tool_dir/bin/cmake" -G Ninja \
+        -S "$sdir" -B "$build_dir/freetype/out" \
+        -DCMAKE_TOOLCHAIN_FILE="$tool_dir/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DBUILD_SHARED_LIBS=ON \
+        -DFT_DISABLE_HARFBUZZ=ON \
+        -DFT_DISABLE_BROTLI=ON \
+        -DFT_REQUIRE_ZLIB=ON \
+        -DFT_REQUIRE_PNG=ON
+    "$tool_dir/bin/cmake" --build "$build_dir/freetype/out" -j "$jobs"
+    "$tool_dir/bin/cmake" --install "$build_dir/freetype/out"
+}
+
+build_pixman() {
+    ensure_meson
+    printf '=== Building pixman (0.44.2) ===\n'
+    ver="0.44.2"
+    tarball="$src_dir/pixman-${ver}.tar.gz"
+    fetch_file "https://www.cairographics.org/releases/pixman-${ver}.tar.gz" "$tarball"
+
+    rm -rf "$build_dir/pixman"
+    mkdir -p "$build_dir/pixman"
+    tar -xzf "$tarball" -C "$build_dir/pixman"
+    sdir="$build_dir/pixman/pixman-${ver}"
+
+    meson setup "$build_dir/pixman/out" "$sdir" \
+        --prefix="$prefix" --libdir=lib --buildtype=release \
+        -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled \
+        -Dc_link_args="$MESON_LINK_ARGS"
+    /usr/local/bin/ninja -C "$build_dir/pixman/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/pixman/out" install
+}
+
+build_fontconfig() {
+    ensure_meson
+    printf '=== Building fontconfig (2.15.0) ===\n'
+    ver="2.15.0"
+    tarball="$src_dir/fontconfig-${ver}.tar.xz"
+    fetch_file "https://www.freedesktop.org/software/fontconfig/release/fontconfig-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/fontconfig"
+    mkdir -p "$build_dir/fontconfig"
+    tar -xJf "$tarball" -C "$build_dir/fontconfig"
+    sdir="$build_dir/fontconfig/fontconfig-${ver}"
+
+    meson setup "$build_dir/fontconfig/out" "$sdir" \
+        --prefix="$prefix" --libdir=lib --buildtype=release \
+        -Ddoc=disabled -Dtests=disabled -Dtools=disabled -Dnls=disabled \
+        -Dcache-build=disabled \
+        -Dc_link_args="$MESON_LINK_ARGS"
+    /usr/local/bin/ninja -C "$build_dir/fontconfig/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/fontconfig/out" install
+}
+
+build_fribidi() {
+    ensure_meson
+    printf '=== Building fribidi (1.0.16) ===\n'
+    ver="1.0.16"
+    tarball="$src_dir/fribidi-${ver}.tar.xz"
+    fetch_file "https://github.com/fribidi/fribidi/releases/download/v${ver}/fribidi-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/fribidi"
+    mkdir -p "$build_dir/fribidi"
+    tar -xJf "$tarball" -C "$build_dir/fribidi"
+    sdir="$build_dir/fribidi/fribidi-${ver}"
+
+    meson setup "$build_dir/fribidi/out" "$sdir" \
+        --prefix="$prefix" --libdir=lib --buildtype=release \
+        -Ddocs=false -Dbin=false -Dtests=false \
+        -Dc_link_args="$MESON_LINK_ARGS"
+    /usr/local/bin/ninja -C "$build_dir/fribidi/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/fribidi/out" install
+}
+
+build_libffi() {
+    printf '=== Building libffi (3.4.7) ===\n'
+    ver="3.4.7"
+    tarball="$src_dir/libffi-${ver}.tar.gz"
+    fetch_file "https://github.com/libffi/libffi/releases/download/v${ver}/libffi-${ver}.tar.gz" "$tarball"
+
+    rm -rf "$build_dir/libffi"
+    mkdir -p "$build_dir/libffi"
+    tar -xzf "$tarball" -C "$build_dir/libffi"
+    sdir="$build_dir/libffi/libffi-${ver}"
+
+    (
+        cd "$sdir"
+        ./configure \
+            --prefix="$prefix" \
+            --libdir="$prefix/lib" \
+            --enable-shared \
+            --disable-static \
+            --disable-docs \
+            CFLAGS="$CFLAGS" \
+            LDFLAGS="$LDFLAGS -Wl,-rpath,'\$\$ORIGIN'"
+        make -j "$jobs"
+        make install
+    )
+}
+
+build_glib() {
+    ensure_meson
+    printf '=== Building glib (2.82.5) ===\n'
+    ver="2.82.5"
+    tarball="$src_dir/glib-${ver}.tar.xz"
+    fetch_file "https://download.gnome.org/sources/glib/2.82/glib-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/glib"
+    mkdir -p "$build_dir/glib"
+    tar -xJf "$tarball" -C "$build_dir/glib"
+    sdir="$build_dir/glib/glib-${ver}"
+
+    meson setup "$build_dir/glib/out" "$sdir" \
+        --prefix="$prefix" --libdir=lib --buildtype=release \
+        -Dtests=false -Dglib_debug=disabled -Dnls=disabled \
+        -Dintrospection=disabled -Dman-pages=disabled -Ddocumentation=false \
+        -Dxattr=false -Dlibmount=disabled -Dselinux=disabled -Dlibelf=disabled \
+        -Db_lundef=false \
+        -Dc_link_args="$MESON_LINK_ARGS"
+    /usr/local/bin/ninja -C "$build_dir/glib/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/glib/out" install
+}
+
+build_harfbuzz() {
+    ensure_meson
+    printf '=== Building harfbuzz (10.4.0) ===\n'
+    ver="10.4.0"
+    tarball="$src_dir/harfbuzz-${ver}.tar.xz"
+    fetch_file "https://github.com/harfbuzz/harfbuzz/releases/download/${ver}/harfbuzz-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/harfbuzz"
+    mkdir -p "$build_dir/harfbuzz"
+    tar -xJf "$tarball" -C "$build_dir/harfbuzz"
+    sdir="$build_dir/harfbuzz/harfbuzz-${ver}"
+
+    meson setup "$build_dir/harfbuzz/out" "$sdir" \
+        --prefix="$prefix" --libdir=lib --buildtype=release \
+        -Dtests=disabled -Ddocs=disabled -Dbenchmark=disabled -Dutilities=disabled \
+        -Dintrospection=disabled -Dicu=disabled -Dcairo=disabled \
+        -Dfreetype=enabled -Dglib=enabled -Dgobject=disabled \
+        -Dc_link_args="$MESON_LINK_ARGS" \
+        -Dcpp_link_args="$MESON_LINK_ARGS"
+    /usr/local/bin/ninja -C "$build_dir/harfbuzz/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/harfbuzz/out" install
+}
+
+build_cairo() {
+    ensure_meson
+    printf '=== Building cairo (1.18.4) ===\n'
+    ver="1.18.4"
+    tarball="$src_dir/cairo-${ver}.tar.xz"
+    fetch_file "https://www.cairographics.org/releases/cairo-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/cairo"
+    mkdir -p "$build_dir/cairo"
+    tar -xJf "$tarball" -C "$build_dir/cairo"
+    sdir="$build_dir/cairo/cairo-${ver}"
+
+    meson setup "$build_dir/cairo/out" "$sdir" \
+        --prefix="$prefix" --libdir=lib --buildtype=release \
+        -Dtests=disabled -Dgtk_doc=false -Dspectre=disabled -Dsymbol-lookup=disabled \
+        -Dxlib=disabled -Dxcb=disabled -Dxlib-xcb=disabled -Dquartz=disabled -Dtee=disabled \
+        -Dfreetype=enabled -Dfontconfig=enabled -Dpng=enabled -Dzlib=enabled -Dglib=enabled \
+        -Dc_link_args="$MESON_LINK_ARGS"
+    /usr/local/bin/ninja -C "$build_dir/cairo/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/cairo/out" install
+}
+
+build_pango() {
+    ensure_meson
+    printf '=== Building pango (1.56.1) ===\n'
+    ver="1.56.1"
+    tarball="$src_dir/pango-${ver}.tar.xz"
+    fetch_file "https://download.gnome.org/sources/pango/1.56/pango-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/pango"
+    mkdir -p "$build_dir/pango"
+    tar -xJf "$tarball" -C "$build_dir/pango"
+    sdir="$build_dir/pango/pango-${ver}"
+
+    meson setup "$build_dir/pango/out" "$sdir" \
+        --prefix="$prefix" --libdir=lib --buildtype=release \
+        -Dintrospection=disabled -Dgtk_doc=false -Dbuild-testsuite=false -Dbuild-examples=false \
+        -Dxft=disabled -Dlibthai=disabled -Dsysprof=disabled \
+        -Dfreetype=enabled -Dfontconfig=enabled -Dcairo=enabled \
+        -Dc_link_args="$MESON_LINK_ARGS"
+    /usr/local/bin/ninja -C "$build_dir/pango/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/pango/out" install
+}
+
+build_x11_autotools() {
+    name="$1"
+    ver="$2"
+    url="$3"
+    shift 3
+    printf '=== Building %s (%s) into x11-dev (link-only) ===\n' "$name" "$ver"
+    tarball="$src_dir/${name}-${ver}.tar.xz"
+    fetch_file "$url" "$tarball"
+
+    rm -rf "$build_dir/$name"
+    mkdir -p "$build_dir/$name"
+    tar -xJf "$tarball" -C "$build_dir/$name"
+    sdir="$build_dir/$name/${name}-${ver}"
+
+    (
+        cd "$sdir"
+        ./configure \
+            --prefix="$x11_prefix" \
+            --libdir="$x11_prefix/lib" \
+            --enable-shared \
+            --disable-static \
+            "$@" \
+            CFLAGS="-O2 -fPIC -I$x11_prefix/include -I$prefix/include" \
+            LDFLAGS="-L$x11_prefix/lib -L$prefix/lib"
+        make -j "$jobs"
+        make install
+    )
+}
+
+build_x11_dev() {
+    ensure_meson
+    printf '=== Building xorgproto (2024.1) into x11-dev (link-only) ===\n'
+    ver="2024.1"
+    tarball="$src_dir/xorgproto-${ver}.tar.xz"
+    fetch_file "https://xorg.freedesktop.org/archive/individual/proto/xorgproto-${ver}.tar.xz" "$tarball"
+    rm -rf "$build_dir/xorgproto"
+    mkdir -p "$build_dir/xorgproto"
+    tar -xJf "$tarball" -C "$build_dir/xorgproto"
+    meson setup "$build_dir/xorgproto/out" "$build_dir/xorgproto/xorgproto-${ver}" \
+        --prefix="$x11_prefix" --libdir=lib --buildtype=release -Dlegacy=true
+    /usr/local/bin/ninja -C "$build_dir/xorgproto/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/xorgproto/out" install
+
+    build_x11_autotools xtrans 1.5.2 \
+        "https://xorg.freedesktop.org/archive/individual/lib/xtrans-1.5.2.tar.xz" \
+        --disable-docs
+
+    build_x11_autotools libXau 1.0.12 \
+        "https://xorg.freedesktop.org/archive/individual/lib/libXau-1.0.12.tar.xz"
+
+    build_x11_autotools libXdmcp 1.1.5 \
+        "https://xorg.freedesktop.org/archive/individual/lib/libXdmcp-1.1.5.tar.xz" \
+        --disable-docs
+
+    build_x11_autotools xcb-proto 1.17.0 \
+        "https://xorg.freedesktop.org/archive/individual/proto/xcb-proto-1.17.0.tar.xz" \
+        PYTHON="$host_tools/bin/python3"
+
+    build_x11_autotools libxcb 1.17.0 \
+        "https://xorg.freedesktop.org/archive/individual/lib/libxcb-1.17.0.tar.xz" \
+        PYTHON="$host_tools/bin/python3" \
+        --disable-devel-docs --without-doxygen
+
+    build_x11_autotools libX11 1.8.11 \
+        "https://xorg.freedesktop.org/archive/individual/lib/libX11-1.8.11.tar.xz" \
+        --disable-specs --without-xmlto --without-fop --without-xsltproc \
+        --enable-malloc0returnsnull=no
+
+    build_x11_autotools libXext 1.3.6 \
+        "https://xorg.freedesktop.org/archive/individual/lib/libXext-1.3.6.tar.xz" \
+        --disable-specs --without-xmlto --without-fop \
+        --enable-malloc0returnsnull=no
+
+    build_x11_autotools libXrender 0.9.12 \
+        "https://xorg.freedesktop.org/archive/individual/lib/libXrender-0.9.12.tar.xz" \
+        --enable-malloc0returnsnull=no
+
+    build_x11_autotools libXrandr 1.5.4 \
+        "https://xorg.freedesktop.org/archive/individual/lib/libXrandr-1.5.4.tar.xz" \
+        --enable-malloc0returnsnull=no
+
+    # Audit x11-dev shared libraries with --allow-x11 to verify 15.0 base ABI symbols only.
+    x11_libs=""
+    for f in "$x11_prefix"/lib/*.so*; do
+        [ -f "$f" ] && [ ! -L "$f" ] && x11_libs="$x11_libs $f"
+    done
+    if [ -n "$x11_libs" ]; then
+        # shellcheck disable=SC2086
+        "$tool_dir/audit_elf" --allow-colocated "$x11_prefix/lib" --allow-x11 $x11_libs
+    fi
+}
+
+ensure_gm4() {
+    if [ -x "$host_tools/bin/m4" ]; then
+        return 0
+    fi
+    if command -v gm4 >/dev/null 2>&1; then
+        ln -sf "$(command -v gm4)" "$host_tools/bin/m4"
+        return 0
+    fi
+    printf '=== Bootstrapping host GNU m4 (1.4.19) into %s ===\n' "$host_tools"
+    ver="1.4.19"
+    tarball="$src_dir/m4-${ver}.tar.xz"
+    fetch_file "https://ftp.gnu.org/gnu/m4/m4-${ver}.tar.xz" "$tarball"
+    rm -rf "$build_dir/host-m4"
+    mkdir -p "$build_dir/host-m4"
+    tar -xJf "$tarball" -C "$build_dir/host-m4"
+    (
+        cd "$build_dir/host-m4/m4-${ver}"
+        CC=/usr/bin/cc CFLAGS="-O2" LDFLAGS="" ./configure --prefix="$host_tools" --disable-nls
+        make -j "$jobs"
+        make install
+    )
+}
+
+ensure_bison() {
+    if command -v bison >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -x "$host_tools/bin/bison" ]; then
+        return 0
+    fi
+    ensure_gm4
+    printf '=== Bootstrapping host bison (3.8.2) into %s ===\n' "$host_tools"
+    ver="3.8.2"
+    tarball="$src_dir/bison-${ver}.tar.xz"
+    fetch_file "https://ftp.gnu.org/gnu/bison/bison-${ver}.tar.xz" "$tarball"
+    rm -rf "$build_dir/host-bison"
+    mkdir -p "$build_dir/host-bison"
+    tar -xJf "$tarball" -C "$build_dir/host-bison"
+    (
+        cd "$build_dir/host-bison/bison-${ver}"
+        M4="$host_tools/bin/m4" CC=/usr/bin/cc CXX=/usr/bin/c++ CFLAGS="-O2" LDFLAGS="" \
+            ./configure --prefix="$host_tools" --disable-nls --disable-yacc
+        make -j "$jobs"
+        make install
+    )
+}
+
+build_xkbcommon() {
+    ensure_meson
+    ensure_bison
+    printf '=== Building libxkbcommon (1.7.0) into third ($ORIGIN bundled) ===\n'
+    ver="1.7.0"
+    tarball="$src_dir/libxkbcommon-${ver}.tar.xz"
+    fetch_file "https://xkbcommon.org/download/libxkbcommon-${ver}.tar.xz" "$tarball"
+
+    rm -rf "$build_dir/libxkbcommon"
+    mkdir -p "$build_dir/libxkbcommon"
+    tar -xJf "$tarball" -C "$build_dir/libxkbcommon"
+    sdir="$build_dir/libxkbcommon/libxkbcommon-${ver}"
+
+    meson setup "$build_dir/libxkbcommon/out" "$sdir" \
+        --prefix="$prefix" --libdir=lib --buildtype=release \
+        -Denable-x11=false -Denable-wayland=false -Denable-docs=false \
+        -Denable-tools=false -Denable-xkbregistry=false \
+        -Dxkb-config-root=/usr/local/share/X11/xkb \
+        -Dx-locale-root=/usr/local/lib/X11/locale \
+        -Dc_link_args="$MESON_LINK_ARGS"
+    /usr/local/bin/ninja -C "$build_dir/libxkbcommon/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/libxkbcommon/out" install
+}
+
+build_freeimage() {
+    printf '=== Building FreeImage (3.18.0) into third ($ORIGIN bundled) ===\n'
+    tarball="$src_dir/FreeImage3180.zip"
+    fetch_file "https://downloads.sourceforge.net/project/freeimage/Source%20Distribution/3.18.0/FreeImage3180.zip" "$tarball"
+
+    rm -rf "$build_dir/freeimage"
+    mkdir -p "$build_dir/freeimage"
+    unzip -q "$tarball" -d "$build_dir/freeimage"
+    sdir="$build_dir/freeimage/FreeImage"
+
+    # FreeImage 3.18.0 fixes for modern Clang/C++ and FreeBSD 15.0:
+    # 1. Disable bundled libjxr/OpenEXR/C++17 register/byte issues cleanly with -std=gnu++14.
+    # 2. Avoid #include <malloc.h> on FreeBSD (use <stdlib.h>).
+    # 3. Fix clang -Wno-narrowing / -Wno-register / -Wno-c++11-narrowing.
+    if [ -f "$sdir/Source/LibWebP/src/dsp/dsp.h" ]; then
+        :
+    fi
+    # Patch any raw <malloc.h> includes to <stdlib.h> for FreeBSD sysroot.
+    grep -rl '<malloc\.h>' "$sdir/Source" 2>/dev/null | while IFS= read -r f; do
+        sed -i '' 's/<malloc\.h>/<stdlib.h>/g' "$f"
+    done
+    # Patch OpenEXR / LibRaw / LibJXR compatibility for FreeBSD clang if needed.
+    if [ -f "$sdir/Source/LibRawLite/internal/dcraw_common.cpp" ]; then
+        sed -i '' 's/register / /g' "$sdir/Source/LibRawLite/internal/dcraw_common.cpp"
+    fi
+    if [ -f "$sdir/Source/FreeImage/PluginJ2K.cpp" ] && [ -f "$sdir/Source/LibOpenJPEG/opj_malloc.h" ]; then
+        sed -i '' 's/#elif defined(__FreeBSD__)/#elif defined(__FreeBSD__) \&\& 0/' "$sdir/Source/LibOpenJPEG/opj_malloc.h" 2>/dev/null || true
+    fi
+
+    (
+        cd "$sdir"
+        export CFLAGS="-O2 -fPIC -fexceptions -fvisibility=hidden -DPNG_ARM_NEON_OPT=0 -D__ANSI__ -DDISABLE_PERF_MEASUREMENT -Wno-implicit-function-declaration -Wno-incompatible-function-pointer-types -Wno-int-conversion"
+        export CXXFLAGS="-O2 -fPIC -std=gnu++14 -fexceptions -fvisibility=hidden -D__ANSI__ -DDISABLE_PERF_MEASUREMENT -Wno-c++11-narrowing -Wno-register -Wno-deprecated-declarations -Wno-dynamic-exception-spec"
+        export LDFLAGS="-Wl,-z,origin -Wl,--enable-new-dtags -Wl,-rpath,\$ORIGIN"
+        gmake -f Makefile.gnu -j "$jobs" \
+            CC="$CC" \
+            CXX="$CXX" \
+            AR="$AR" \
+            LIBRARIES="-lc++ -lm" \
+            libfreeimage-3.18.0.so
+        cp -f libfreeimage-3.18.0.so "$prefix/lib/libfreeimage-3.18.0.so"
+        ln -sf libfreeimage-3.18.0.so "$prefix/lib/libfreeimage.so.3"
+        ln -sf libfreeimage.so.3 "$prefix/lib/libfreeimage.so"
+        cp -f Source/FreeImage.h "$prefix/include/FreeImage.h"
+    )
+
+    cat >"$prefix/lib/pkgconfig/freeimage.pc" <<EOF
+prefix=$prefix
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: freeimage
+Description: FreeImage library (FreeBSD 15.0 baseline)
+Version: 3.18.0
+Libs: -L\${libdir} -lfreeimage
+Cflags: -I\${includedir}
+EOF
+}
+
+stage_port_prefix() {
+    _pp="$1"
+    if [ -d "$_pp/include" ]; then
+        cp -Rp "$_pp/include/." "$shared_prefix/include/"
+    fi
+    if [ -d "$_pp/lib" ]; then
+        cp -Rp "$_pp/lib/." "$shared_prefix/lib/"
+    fi
+    if [ -d "$_pp/libdata/pkgconfig" ]; then
+        mkdir -p "$shared_prefix/libdata/pkgconfig"
+        cp -Rp "$_pp/libdata/pkgconfig/." "$shared_prefix/libdata/pkgconfig/"
+    fi
+}
+
+run_port_build() {
+    _port_path="$1"
+    _port_name="$2"
+    _build_fn="$3"
+    prefix="$port_prefix_root/$_port_path/$_port_name"
+    mkdir -p "$prefix/include" "$prefix/lib/pkgconfig"
+    printf '>>> Port prefix: %s\n' "$prefix"
+    "$_build_fn"
+    stage_port_prefix "$prefix"
+    prefix="$shared_prefix"
+}
+
+fetch_and_extract_external_source() {
+    _name="$1"
+    _url="$2"
+    _archive_name="$3"
+    _sha256="${4:-}"
+    _dl_dir="$external_root/.downloads/$_name"
+    _archive="$_dl_dir/$_archive_name"
+    _dest="$external_root/$_name"
+
+    mkdir -p "$_dl_dir"
+    if [ ! -f "$_archive" ] && [ -f "$src_dir/$_archive_name" ]; then
+        cp -f "$src_dir/$_archive_name" "$_archive"
+    fi
+    fetch_file "$_url" "$_archive"
+
+    if [ -n "$_sha256" ]; then
+        if [ -x /sbin/sha256 ]; then
+            _actual="$(/sbin/sha256 -q "$_archive")"
+        elif command -v sha256 >/dev/null 2>&1; then
+            _actual="$(sha256 -q "$_archive")"
+        else
+            _actual="$(sha256sum "$_archive" | awk '{print $1}')"
+        fi
+        if [ "$_actual" != "$_sha256" ]; then
+            printf 'SHA-256 mismatch for %s: expected %s, got %s\n' "$_archive" "$_sha256" "$_actual" >&2
+            return 1
+        fi
+    fi
+
+    if [ ! -d "$_dest" ] || [ -z "$(ls -A "$_dest" 2>/dev/null)" ]; then
+        mkdir -p "$_dest"
+        case "$_archive_name" in
+            *.zip) unzip -q "$_archive" -d "$_dest" ;;
+            *.tar.xz) tar -xJf "$_archive" -C "$_dest" --strip-components=1 ;;
+            *.tar.bz2) tar -xjf "$_archive" -C "$_dest" --strip-components=1 ;;
+            *.tar.gz|*.tgz) tar -xzf "$_archive" -C "$_dest" --strip-components=1 ;;
+            *) tar -xf "$_archive" -C "$_dest" ;;
+        esac
+        printf 'Extracted %s -> %s\n' "$_archive_name" "$_dest"
+    fi
+}
+
+fetch_external_sources() {
+    printf '=== Fetching external_build port source trees into %s ===\n' "$external_root"
+    fetch_and_extract_external_source unac \
+        "https://deb.debian.org/debian/pool/main/u/unac/unac_1.8.0.orig.tar.gz" \
+        "unac_1.8.0.orig.tar.gz" \
+        "29d316e5b74615d49237556929e95e0d68c4b77a0a0cfc346dc61cf0684b90bf"
+    fetch_and_extract_external_source openssl \
+        "https://github.com/openssl/openssl/releases/download/openssl-3.5.8/openssl-3.5.8.tar.gz" \
+        "openssl-3.5.8.tar.gz" \
+        "a8f84a39918ec6415ce765d9b429d313ba97b8143169c172e734b9514464f5b2"
+    fetch_and_extract_external_source ktx \
+        "https://github.com/KhronosGroup/KTX-Software/archive/refs/tags/v4.4.2.tar.gz" \
+        "KTX-Software-4.4.2.tar.gz" \
+        "9412cb45045a503005acd47d98f9e8b47154634a50b4df21e17a1dfa8971d323"
+    fetch_and_extract_external_source ffmpeg \
+        "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz" \
+        "ffmpeg-9.0.2.tar.xz"
+    fetch_and_extract_external_source mpg123 \
+        "https://downloads.sourceforge.net/project/mpg123/mpg123/1.32.9/mpg123-1.32.9.tar.bz2" \
+        "mpg123-1.32.9.tar.bz2"
+    fetch_and_extract_external_source fluidsynth \
+        "https://github.com/FluidSynth/fluidsynth/archive/refs/tags/v2.6.3.tar.gz" \
+        "fluidsynth-2.6.3.tar.gz"
+    fetch_and_extract_external_source cairo \
+        "https://www.cairographics.org/releases/cairo-1.18.4.tar.xz" \
+        "cairo-1.18.4.tar.xz"
+    fetch_and_extract_external_source freeimage \
+        "https://downloads.sourceforge.net/project/freeimage/Source%20Distribution/3.18.0/FreeImage3180.zip" \
+        "FreeImage3180.zip"
+    fetch_and_extract_external_source libpng \
+        "https://downloads.sourceforge.net/project/libpng/libpng16/1.6.47/libpng-1.6.47.tar.xz" \
+        "libpng-1.6.47.tar.xz"
+    fetch_and_extract_external_source sqlite3 \
+        "https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip" \
+        "sqlite-amalgamation-3490100.zip"
+    fetch_and_extract_external_source pcre2 \
+        "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.45/pcre2-10.45.tar.gz" \
+        "pcre2-10.45.tar.gz"
+    fetch_and_extract_external_source libidn \
+        "https://ftp.gnu.org/gnu/libidn/libidn-1.42.tar.gz" \
+        "libidn-1.42.tar.gz"
+    fetch_and_extract_external_source curl \
+        "https://curl.se/download/curl-8.12.1.tar.gz" \
+        "curl-8.12.1.tar.gz"
+    fetch_and_extract_external_source libinotify \
+        "https://github.com/libinotify-kqueue/libinotify-kqueue/archive/refs/tags/20240724.tar.gz" \
+        "libinotify-kqueue-20240724.tar.gz"
+    fetch_and_extract_external_source expat \
+        "https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.xz" \
+        "expat-2.6.4.tar.xz"
+    fetch_and_extract_external_source freetype \
+        "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz" \
+        "freetype-2.13.3.tar.xz"
+    fetch_and_extract_external_source pixman \
+        "https://www.cairographics.org/releases/pixman-0.44.2.tar.gz" \
+        "pixman-0.44.2.tar.gz"
+    fetch_and_extract_external_source fontconfig \
+        "https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.15.0.tar.xz" \
+        "fontconfig-2.15.0.tar.xz"
+    fetch_and_extract_external_source fribidi \
+        "https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz" \
+        "fribidi-1.0.16.tar.xz"
+    fetch_and_extract_external_source libffi \
+        "https://github.com/libffi/libffi/releases/download/v3.4.7/libffi-3.4.7.tar.gz" \
+        "libffi-3.4.7.tar.gz"
+    fetch_and_extract_external_source glib \
+        "https://download.gnome.org/sources/glib/2.82/glib-2.82.5.tar.xz" \
+        "glib-2.82.5.tar.xz"
+    fetch_and_extract_external_source harfbuzz \
+        "https://github.com/harfbuzz/harfbuzz/releases/download/10.4.0/harfbuzz-10.4.0.tar.xz" \
+        "harfbuzz-10.4.0.tar.xz"
+    fetch_and_extract_external_source pango \
+        "https://download.gnome.org/sources/pango/1.56/pango-1.56.1.tar.xz" \
+        "pango-1.56.1.tar.xz"
+    fetch_and_extract_external_source libxkbcommon \
+        "https://xkbcommon.org/download/libxkbcommon-1.7.0.tar.xz" \
+        "libxkbcommon-1.7.0.tar.xz"
+    fetch_and_extract_external_source assimp \
+        "https://github.com/assimp/assimp/archive/refs/tags/v5.4.3.tar.gz" \
+        "assimp-5.4.3.tar.gz"
+}
+
+build_gl_dev() {
+    printf '=== Staging link-only host-ABI GL/EGL into %s ===\n' "$x11_prefix"
+    mkdir -p "$x11_prefix/include" "$x11_prefix/lib/pkgconfig"
+    for inc in GL EGL KHR; do
+        if [ -d "/usr/local/include/$inc" ]; then
+            cp -Rp "/usr/local/include/$inc" "$x11_prefix/include/"
+        fi
+    done
+    for lib in libGL.so* libEGL.so* libGLdispatch.so* libGLX.so*; do
+        for f in /usr/local/lib/$lib; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            cp -Pp "$f" "$x11_prefix/lib/"
+        done
+    done
+    cat >"$x11_prefix/lib/pkgconfig/gl.pc" <<EOF
+prefix=$x11_prefix
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+
+Name: gl
+Description: OpenGL library (link-only host ABI)
+Version: 1.2
+Libs: -L\${libdir} -lGL
+Cflags: -I\${includedir}
+EOF
+    cat >"$x11_prefix/lib/pkgconfig/egl.pc" <<EOF
+prefix=$x11_prefix
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+
+Name: egl
+Description: EGL library (link-only host ABI)
+Version: 1.5
+Libs: -L\${libdir} -lEGL
+Cflags: -I\${includedir}
+EOF
+}
+
+build_ktx() {
+    printf '=== Building KTX-Software (4.4.2) into third ($ORIGIN bundled) ===\n'
+    sdir="$external_root/ktx"
+    if [ ! -f "$sdir/CMakeLists.txt" ]; then
+        tarball="$src_dir/ktx-4.4.2.tar.gz"
+        fetch_file "https://github.com/KhronosGroup/KTX-Software/archive/refs/tags/v4.4.2.tar.gz" "$tarball"
+        rm -rf "$build_dir/ktx-src"
+        mkdir -p "$build_dir/ktx-src"
+        tar -xzf "$tarball" -C "$build_dir/ktx-src"
+        sdir="$(ls -d "$build_dir/ktx-src"/KTX-Software-* | head -n 1)"
+    fi
+    rm -rf "$build_dir/ktx"
+    mkdir -p "$build_dir/ktx/out"
+    /usr/local/bin/cmake -S "$sdir" -B "$build_dir/ktx/out" -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$tool_dir/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DKTX_FEATURE_TESTS=OFF \
+        -DKTX_FEATURE_TOOLS=OFF \
+        -DKTX_FEATURE_DOC=OFF \
+        -DKTX_FEATURE_LOADTEST_APPS=OFF \
+        -DKTX_FEATURE_STATIC_LIBRARY=OFF \
+        -DKTX_FEATURE_GL_UPLOAD=ON \
+        -DKTX_FEATURE_VK_UPLOAD=OFF \
+        -DKTX_FEATURE_KTX1=ON \
+        -DKTX_FEATURE_KTX2=ON
+    /usr/local/bin/ninja -C "$build_dir/ktx/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/ktx/out" install
+}
+
+build_assimp() {
+    printf '=== Building assimp (5.4.3) into third ($ORIGIN bundled) ===\n'
+    tarball="$src_dir/assimp-5.4.3.tar.gz"
+    fetch_file "https://github.com/assimp/assimp/archive/refs/tags/v5.4.3.tar.gz" "$tarball"
+    rm -rf "$build_dir/assimp"
+    mkdir -p "$build_dir/assimp"
+    tar -xzf "$tarball" -C "$build_dir/assimp"
+    sdir="$(ls -d "$build_dir/assimp"/assimp-* | head -n 1)"
+    /usr/local/bin/cmake -S "$sdir" -B "$build_dir/assimp/out" -G Ninja \
+        -DCMAKE_TOOLCHAIN_FILE="$tool_dir/toolchain.cmake" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DBUILD_SHARED_LIBS=ON \
+        -DASSIMP_BUILD_TESTS=OFF \
+        -DASSIMP_BUILD_ASSIMP_TOOLS=OFF \
+        -DASSIMP_BUILD_SAMPLES=OFF \
+        -DASSIMP_INSTALL_PDB=OFF \
+        -DASSIMP_WARNINGS_AS_ERRORS=OFF \
+        -DASSIMP_BUILD_ZLIB=OFF
+    /usr/local/bin/ninja -C "$build_dir/assimp/out" -j "$jobs"
+    /usr/local/bin/ninja -C "$build_dir/assimp/out" install
+}
+
+sync_storage_profiles() {
+    printf '=== Syncing headers and libraries to %s/%s/{debug,release}/{include,library} ===\n' "$storage_root" "$storage_arch"
+    for cfg in debug release; do
+        profile_dir="$storage_root/$storage_arch/$cfg"
+        mkdir -p "$profile_dir/include" "$profile_dir/library/pkgconfig"
+        cp -Rp "$shared_prefix/include/." "$profile_dir/include/"
+        for f in "$shared_prefix"/lib/lib*.so* "$shared_prefix"/lib/lib*.a; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            cp -Pp "$f" "$profile_dir/library/"
+        done
+        for pc in "$shared_prefix"/lib/pkgconfig/*.pc; do
+            [ -f "$pc" ] || continue
+            base="$(basename -- "$pc")"
+            sed \
+                -e "s|^prefix=.*|prefix=$profile_dir|" \
+                -e "s|^libdir=.*|libdir=$profile_dir/library|" \
+                -e "s|^includedir=.*|includedir=$profile_dir/include|" \
+                "$pc" >"$profile_dir/library/pkgconfig/$base"
+        done
+    done
+}
+
 if [ "$#" -eq 0 ]; then
-    set -- base-pcs sqlite3 pcre2 libidn curl libinotify
+    set -- base-pcs sqlite3 pcre2 libidn curl libinotify ffmpeg mpg123 fluidsynth libpng expat freetype pixman fontconfig fribidi libffi glib harfbuzz cairo pango x11-dev xkbcommon freeimage
 fi
 
 for pkg in "$@"; do
     case "$pkg" in
         base-pcs|libarchive-pc) build_base_pcs ;;
-        sqlite3)       build_sqlite3 ;;
-        pcre2)         build_pcre2 ;;
-        libidn)        build_libidn ;;
-        curl|libcurl)  build_curl ;;
-        libinotify)    build_libinotify ;;
+        fetch-sources) fetch_external_sources ;;
+        sqlite3)       run_port_build base sqlite3 build_sqlite3 ;;
+        pcre2)         run_port_build base pcre2 build_pcre2 ;;
+        libidn)        run_port_build base libidn build_libidn ;;
+        curl|libcurl)  run_port_build base curl build_curl ;;
+        libinotify)    run_port_build base libinotify build_libinotify ;;
+        ffmpeg)        run_port_build multimedia ffmpeg build_ffmpeg ;;
+        mpg123)        run_port_build multimedia mpg123 build_mpg123 ;;
+        fluidsynth)    run_port_build audio fluidsynth build_fluidsynth ;;
+        libpng|png)    run_port_build imaging libpng build_libpng ;;
+        expat)         run_port_build graphics expat build_expat ;;
+        freetype)      run_port_build graphics freetype build_freetype ;;
+        pixman)        run_port_build graphics pixman build_pixman ;;
+        fontconfig)    run_port_build graphics fontconfig build_fontconfig ;;
+        fribidi)       run_port_build graphics fribidi build_fribidi ;;
+        libffi)        run_port_build graphics libffi build_libffi ;;
+        glib)          run_port_build graphics glib build_glib ;;
+        harfbuzz)      run_port_build graphics harfbuzz build_harfbuzz ;;
+        cairo)         run_port_build graphics cairo build_cairo ;;
+        pango)         run_port_build graphics pango build_pango ;;
+        x11-dev|x11)   build_x11_dev ;;
+        gl-dev|gl)     build_gl_dev ;;
+        xkbcommon)     run_port_build graphics libxkbcommon build_xkbcommon ;;
+        freeimage)     run_port_build imaging freeimage build_freeimage ;;
+        assimp)        run_port_build graphics3d assimp build_assimp ;;
+        ktx)           run_port_build graphics3d ktx build_ktx ;;
+        sync-storage)  sync_storage_profiles ;;
         *)
             printf 'Unknown package: %s\n' "$pkg" >&2
             exit 2
@@ -330,5 +1258,7 @@ for pkg in "$@"; do
     esac
 done
 
+prefix="$shared_prefix"
 audit_prefix_libs
-printf 'All requested FreeBSD 15.0 baseline third-party libraries built and audited in %s\n' "$prefix"
+sync_storage_profiles
+printf 'All requested FreeBSD 15.0 baseline third-party libraries built and audited (port prefixes under %s, synced to %s/%s/{debug,release})\n' "$port_prefix_root" "$storage_root" "$storage_arch"

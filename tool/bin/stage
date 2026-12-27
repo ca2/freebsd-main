@@ -1,0 +1,210 @@
+#!/bin/sh
+set -u
+
+script="tool/check-portable-freebsd.py"
+if [ ! -f "$script" ]; then
+   echo "stage: missing $script in $(pwd)" >&2
+   exit 1
+fi
+
+caller_baseline="${__FREEBSD_BASELINE_BUILD:-}"
+caller_target="${__SYSTEM_AMBIENT_RELEASE_ARCHITECTURE:-}"
+
+if [ -f "_project_root_instance/_environment" ]; then
+   # shellcheck disable=SC1091
+   . "./_project_root_instance/_environment"
+fi
+
+if [ -n "$caller_baseline" ]; then
+   __FREEBSD_BASELINE_BUILD="$caller_baseline"
+fi
+if [ -n "$caller_target" ]; then
+   __SYSTEM_AMBIENT_RELEASE_ARCHITECTURE="$caller_target"
+fi
+
+raw_arch="${__SYSTEM_ARCHITECTURE:-$(uname -m)}"
+case "$raw_arch" in
+   x86_64|amd64|x64) arch="x86_64"; arch_short="x64" ;;
+   aarch64|arm64)    arch="aarch64"; arch_short="arm64" ;;
+   *)
+      echo "stage: unsupported architecture: $raw_arch" >&2
+      exit 1
+      ;;
+esac
+
+if [ "${__FREEBSD_BASELINE_BUILD:-0}" = "1" ]; then
+   target="freebsd/${arch_short}"
+else
+   target="${__SYSTEM_AMBIENT_RELEASE_ARCHITECTURE:-freebsd/${arch_short}}"
+fi
+
+config="release"
+extra_flags=""
+apps=""
+
+while [ "$#" -gt 0 ]; do
+   arg="$1"
+   shift
+   case "$arg" in
+      --debug)
+         config="debug"
+         ;;
+      --release)
+         config="release"
+         ;;
+      --baseline)
+         __FREEBSD_BASELINE_BUILD="1"
+         target="freebsd/${arch_short}"
+         ;;
+      --target)
+         if [ "$#" -eq 0 ]; then
+            echo "stage: --target requires an argument" >&2
+            exit 1
+         fi
+         target="$1"
+         shift
+         ;;
+      -*)
+         extra_flags="${extra_flags} ${arg}"
+         ;;
+      *)
+         if [ -z "$apps" ]; then
+            apps="$arg"
+         else
+            apps="${apps}
+${arg}"
+         fi
+         ;;
+   esac
+done
+
+# Default to FreeBSD baseline target if the non-baseline build dir does not exist
+if [ ! -d "build/${target}/${config}" ] && [ -d "build/freebsd/${arch_short}/${config}" ]; then
+   target="freebsd/${arch_short}"
+fi
+
+build_dir="build/${target}/${config}"
+generated_source="build/${target}/source"
+stage_root="build/${target}/stage"
+
+if [ -z "$apps" ]; then
+   if [ -f "application_store.txt" ]; then
+      list_file="application_store.txt"
+   elif [ -f "application_list.txt" ]; then
+      list_file="application_list.txt"
+   else
+      echo "stage: neither application_store.txt nor application_list.txt found in $(pwd)" >&2
+      exit 1
+   fi
+
+   echo "Staging applications from ${list_file} (target: ${target}, config: ${config})..."
+   apps="$(awk -F',' '
+      {
+         gsub(/^[ \t]+|[ \t]+$/, "", $1)
+         if ($1 == "" || substr($1, 1, 1) == "#") next
+         if (!seen[$1]++) print $1
+      }
+   ' "$list_file")"
+fi
+
+if [ -z "$apps" ]; then
+   echo "stage: no applications to stage." >&2
+   exit 1
+fi
+
+python_bin=""
+for cand in python3 python3.12 python3.11 /usr/local/bin/python3 /usr/local/bin/python3.12 /usr/local/bin/python3.11; do
+   if command -v "$cand" >/dev/null 2>&1; then
+      python_bin="$cand"
+      break
+   fi
+done
+
+if [ -z "$python_bin" ]; then
+   echo "stage: python3 not found in PATH" >&2
+   exit 1
+fi
+
+project_supports_freebsd() {
+   app="$1"
+   manifest="source/${app}/_operating_system.txt"
+   if [ ! -f "$manifest" ]; then
+      return 0
+   fi
+   has_tokens=0
+   system_lower="$(printf '%s' "${__SYSTEM:-freebsd}" | tr '[:upper:]' '[:lower:]')"
+   while IFS= read -r line || [ -n "$line" ]; do
+      line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      case "$line" in
+         ""|\#*) continue ;;
+      esac
+      line="$(printf '%s' "$line" | tr ',;' '  ')"
+      for token in $line; do
+         has_tokens=1
+         token="$(printf '%s' "$token" | tr '[:upper:]' '[:lower:]')"
+         case "$token" in
+            freebsd|bsd|posix|all|any)
+               return 0
+               ;;
+            *)
+               if [ -n "$system_lower" ] && [ "$token" = "$system_lower" ]; then
+                  return 0
+               fi
+               ;;
+         esac
+      done
+   done < "$manifest"
+   if [ "$has_tokens" -eq 0 ]; then
+      return 0
+   fi
+   return 1
+}
+
+total="$(printf '%s\n' "$apps" | wc -l | tr -d '[:space:]')"
+index=0
+succeeded=0
+failed=0
+skipped=0
+failed_apps=""
+
+OLD_IFS="$IFS"
+IFS='
+'
+for app in $apps; do
+   IFS="$OLD_IFS"
+   index=$((index + 1))
+   if ! project_supports_freebsd "$app"; then
+      echo "[${index}/${total}] Skipping ${app} (not enabled for FreeBSD in source/${app}/_operating_system.txt)."
+      skipped=$((skipped + 1))
+      IFS='
+'
+      continue
+   fi
+   echo "[${index}/${total}] Staging ${app}..."
+   parent_dir="${stage_root}/${app%/*}"
+   mkdir -p "$parent_dir"
+   rm -rf "${stage_root}/${app}"
+   # shellcheck disable=SC2086
+   if "$python_bin" "$script" "${stage_root}/${app}" \
+      --arch "$arch" \
+      --app "$app" \
+      --from-build "$build_dir" \
+      --generated-source "$generated_source" \
+      $extra_flags; then
+      succeeded=$((succeeded + 1))
+   else
+      failed=$((failed + 1))
+      failed_apps="${failed_apps}
+  ${app}"
+   fi
+   IFS='
+'
+done
+IFS="$OLD_IFS"
+
+echo "Staging finished: ${succeeded} succeeded, ${skipped} skipped, ${failed} failed."
+if [ "$failed" -ne 0 ]; then
+   echo "Failed applications:" >&2
+   printf '%s\n' "$failed_apps" >&2
+   exit 1
+fi

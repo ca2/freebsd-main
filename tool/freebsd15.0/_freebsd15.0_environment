@@ -24,14 +24,17 @@ case "$__SYSTEM_ARCHITECTURE" in
     amd64|x86_64)
         export __SYSTEM_AMBIENT_RELEASE_ARCHITECTURE=freebsd/x64
         export CA2_FREEBSD15_TARGET=x86_64-unknown-freebsd15.0
+        _freebsd15_storage_arch=x64
         ;;
     arm64|aarch64)
         export __SYSTEM_AMBIENT_RELEASE_ARCHITECTURE=freebsd/arm64
         export CA2_FREEBSD15_TARGET=aarch64-unknown-freebsd15.0
+        _freebsd15_storage_arch=arm64
         ;;
     *)
         export __SYSTEM_AMBIENT_RELEASE_ARCHITECTURE="freebsd/none/15.0/$__SYSTEM_ARCHITECTURE"
         export CA2_FREEBSD15_TARGET="${__SYSTEM_ARCHITECTURE}-unknown-freebsd15.0"
+        _freebsd15_storage_arch="$__SYSTEM_ARCHITECTURE"
         ;;
 esac
 export __SYSTEM_STANDARD_PACKAGE_FILE_EXTENSION=pkg
@@ -48,6 +51,6 @@ unset PKG_CONFIG_PATH
 unset PKG_CONFIG_SYSROOT_DIR
 export PKG_CONFIG_SYSTEM_INCLUDE_PATH="/usr/include"
 export PKG_CONFIG_SYSTEM_LIBRARY_PATH="/usr/lib:/lib"
-export PKG_CONFIG_LIBDIR="${CA2_FREEBSD15_PKG_CONFIG_LIBDIR:-$HOME/code/operating_system/storage-freebsd/third/lib/pkgconfig:$HOME/code/operating_system/storage-freebsd/third/libdata/pkgconfig:$HOME/code/operating_system/external_build/_prefix/lib/pkgconfig:$HOME/code/operating_system/external_build/_prefix/pkgconfig:$CA2_FREEBSD15_SYSROOT/usr/libdata/pkgconfig}"
+export PKG_CONFIG_LIBDIR="${CA2_FREEBSD15_PKG_CONFIG_LIBDIR:-$HOME/code/operating_system/storage-freebsd/$_freebsd15_storage_arch/debug/library/pkgconfig:$HOME/code/operating_system/storage-freebsd/$_freebsd15_storage_arch/release/library/pkgconfig:$HOME/code/operating_system/storage-freebsd/third/lib/pkgconfig:$HOME/code/operating_system/storage-freebsd/third/libdata/pkgconfig:$HOME/code/operating_system/storage-freebsd/x11-dev/lib/pkgconfig:$HOME/code/operating_system/storage-freebsd/x11-dev/share/pkgconfig:$HOME/code/operating_system/external_build/_prefix/lib/pkgconfig:$HOME/code/operating_system/external_build/_prefix/pkgconfig:$CA2_FREEBSD15_SYSROOT/usr/libdata/pkgconfig}"
 
-unset _freebsd15_env_script _freebsd15_env_dir
+unset _freebsd15_env_script _freebsd15_env_dir _freebsd15_storage_arch
